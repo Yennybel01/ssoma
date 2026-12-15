@@ -12,6 +12,7 @@ data class RondaEntity(
     @ColumnInfo(name = "fecha_inicio")
     val fechaInicio: String = "",
 
+    /** Vacío mientras la ronda está abierta. */
     @ColumnInfo(name = "fecha_fin")
     val fechaFin: String = "",
 
@@ -22,5 +23,11 @@ data class RondaEntity(
     val totalInfracciones: Int = 0,
 
     @ColumnInfo(name = "fuente")
-    val fuente: String = ""
+    val fuente: String = "",
+
+    @ColumnInfo(name = "total_personas", defaultValue = "0")
+    val totalPersonas: Int = 0,
+
+    @ColumnInfo(name = "reporte_path", defaultValue = "")
+    val reportePath: String = ""
 )

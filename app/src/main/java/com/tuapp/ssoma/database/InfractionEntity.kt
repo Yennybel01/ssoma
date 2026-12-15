@@ -2,9 +2,10 @@ package com.tuapp.ssoma.database
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "infracciones")
+@Entity(tableName = "infracciones", indices = [Index("ronda_id")])
 data class InfractionEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,
@@ -37,5 +38,13 @@ data class InfractionEntity(
     val bboxRight: Float = 0f,
 
     @ColumnInfo(name = "bbox_bottom")
-    val bboxBottom: Float = 0f
+    val bboxBottom: Float = 0f,
+
+    /** Número de persona dentro de la ronda (PersonaEntity.numero). 0 = sin identidad. */
+    @ColumnInfo(name = "persona_id", defaultValue = "0")
+    val personaId: Int = 0,
+
+    /** Ruta del recorte JPG guardado como evidencia; vacío si no hay. */
+    @ColumnInfo(name = "evidencia", defaultValue = "")
+    val evidencia: String = ""
 )

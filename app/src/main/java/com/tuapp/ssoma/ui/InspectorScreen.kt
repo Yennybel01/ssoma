@@ -1,4 +1,4 @@
-﻿package com.tuapp.ssoma.ui
+package com.tuapp.ssoma.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -12,7 +12,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,48 +30,56 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.tuapp.ssoma.camera.CameraPreview
 import com.tuapp.ssoma.detection.*
+import com.tuapp.ssoma.reporting.ReportManager
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InspectorScreen(viewModel: DetectionViewModel = rememberDetectionViewModel()) {
+fun InspectorScreen(
+    onTrabajadores: () -> Unit,
+    onHistorial: () -> Unit,
+    viewModel: DetectionViewModel = rememberDetectionViewModel()
+) {
     var selectedInfraction by remember { mutableStateOf<ComplianceEvaluator.NewInfraction?>(null) }
 
     val detections by viewModel.detections.collectAsState()
     val persons by viewModel.persons.collectAsState()
     val infractions by viewModel.infractions.collectAsState()
-    val isDetecting by viewModel.isDetecting.collectAsState()
     val frameSize by viewModel.frameSize.collectAsState()
+    val rondaId by viewModel.rondaId.collectAsState()
+    val ocupado by viewModel.ocupado.collectAsState()
+    val reporteListo by viewModel.reporteListo.collectAsState()
+    val mensaje by viewModel.mensaje.collectAsState()
 
     val context = LocalContext.current
-    var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                    PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted -> hasCameraPermission = granted }
-
-    LaunchedEffect(Unit) {
-        if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
-        if (viewModel.rondaId.value == null) viewModel.iniciarRonda("camara")
-    }
+    val hasCameraPermission = rememberPermisoCamara()
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(text = "Inspector SSOMA") },
+                actions = {
+                    IconButton(onClick = onTrabajadores) {
+                        Icon(Icons.Default.Person, contentDescription = "Trabajadores")
+                    }
+                    IconButton(onClick = onHistorial) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Historial de rondas")
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimary
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary,
+                    actionIconContentColor = MaterialTheme.colorScheme.onPrimary
                 )
             )
         },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { viewModel.clearInfractions() }) {
-                Icon(Icons.Default.Delete, contentDescription = "Limpiar infracciones")
-            }
+        bottomBar = {
+            BarraRonda(
+                rondaId = rondaId,
+                ocupado = ocupado,
+                habilitado = hasCameraPermission,
+                onIniciar = { viewModel.iniciarRonda() },
+                onFinalizar = { viewModel.finalizarRonda() }
+            )
         }
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
@@ -95,43 +104,128 @@ fun InspectorScreen(viewModel: DetectionViewModel = rememberDetectionViewModel()
                 infractions = infractions,
                 onInfractionClick = { selectedInfraction = it }
             )
-            if (isDetecting) {
-                CircularProgressIndicator(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 40.dp)
-                )
+        }
+    }
+
+    selectedInfraction?.let { infraction ->
+        AlertDialog(
+            onDismissRequest = { selectedInfraction = null },
+            title = { Text(text = "Infracción detectada") },
+            text = {
+                Column {
+                    Text(text = "Tipo: ${infraction.type}")
+                    Text(text = "Persona: ${infraction.nombre ?: "N.º ${infraction.personaId} (no identificada)"}")
+                    Text(text = "Criterio: ${textoRegla(infraction.rule)}")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedInfraction = null }) {
+                    Text(text = "Aceptar")
+                }
             }
-            selectedInfraction?.let { infraction ->
-                AlertDialog(
-                    onDismissRequest = { selectedInfraction = null },
-                    title = { Text(text = "Infracción detectada") },
-                    text = {
-                        Column {
-                            Text(text = "Tipo: ${infraction.type}")
-                            Text(text = "Persona ID: ${infraction.trackId}")
-                            Text(text = "Regla: ${infraction.rule}")
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { selectedInfraction = null }) {
-                            Text(text = "Aceptar")
-                        }
-                    }
-                )
+        )
+    }
+
+    reporteListo?.let { pdf ->
+        AlertDialog(
+            onDismissRequest = { viewModel.reporteVisto() },
+            title = { Text("Reporte generado") },
+            text = { Text("La ronda terminó y su PDF quedó guardado en el historial.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.reporteVisto()
+                    ReportManager.abrir(context, pdf)
+                }) { Text("Abrir") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    viewModel.reporteVisto()
+                    ReportManager.compartir(context, pdf)
+                }) { Text("Compartir") }
+            }
+        )
+    }
+
+    mensaje?.let { texto ->
+        AlertDialog(
+            onDismissRequest = { viewModel.mensajeVisto() },
+            text = { Text(texto) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.mensajeVisto() }) { Text("Aceptar") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun BarraRonda(
+    rondaId: Int?,
+    ocupado: Boolean,
+    habilitado: Boolean,
+    onIniciar: () -> Unit,
+    onFinalizar: () -> Unit
+) {
+    Surface(tonalElevation = 3.dp) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (rondaId != null) "Ronda $rondaId en curso" else "Sin ronda activa",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f)
+            )
+            when {
+                ocupado -> CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                rondaId != null -> Button(
+                    onClick = onFinalizar,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text("Finalizar ronda") }
+                else -> Button(onClick = onIniciar, enabled = habilitado) { Text("Iniciar ronda") }
             }
         }
     }
 }
 
+/** Pide el permiso de cámara al entrar y devuelve si está concedido. */
 @Composable
-private fun rememberDetectionViewModel(): DetectionViewModel {
+fun rememberPermisoCamara(): Boolean {
+    val context = LocalContext.current
+    var concedido by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { concedido = it }
+    LaunchedEffect(Unit) {
+        if (!concedido) launcher.launch(Manifest.permission.CAMERA)
+    }
+    return concedido
+}
+
+@Composable
+fun rememberDetectionViewModel(): DetectionViewModel {
     val appContext = LocalContext.current.applicationContext
     return viewModel(
         factory = viewModelFactory {
             initializer { DetectionViewModel(appContext) }
         }
     )
+}
+
+private fun textoRegla(regla: String) = when (regla) {
+    ComplianceEvaluator.REGLA_EXPLICITA -> "detección directa"
+    ComplianceEvaluator.REGLA_AUSENCIA -> "no se observa el EPP"
+    else -> regla
 }
 
 @Composable
@@ -161,7 +255,7 @@ private fun DetectionOverlay(
         for (det in detections) {
             val color = when (det.label) {
                 "helmet" -> Color.Green
-                "vest" -> Color.Blue
+                "vest" -> Color.Cyan
                 "no_helmet", "no_vest" -> Color.Red
                 else -> Color.Gray
             }
@@ -175,7 +269,7 @@ private fun DetectionOverlay(
             val color = if (person.infractions.isNotEmpty()) Color.Red else Color.Green
             DetectionBox(
                 boundingBox = toScreen(person.boundingBox),
-                label = "ID ${person.trackId}",
+                label = person.nombre ?: person.personaId?.let { "Persona $it" } ?: "Identificando...",
                 color = color,
                 strokeWidth = 3.dp
             )
@@ -220,9 +314,11 @@ private fun InfractionPanel(
 
     Column(
         modifier = modifier
-            .width(300.dp)
-            .padding(16.dp)
+            .width(260.dp)
+            .heightIn(max = 260.dp)
+            .padding(8.dp)
             .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp))
+            .padding(8.dp)
     ) {
         Text(
             text = "Infracciones (${infractions.size})",
@@ -264,14 +360,14 @@ private fun InfractionItem(
             Column {
                 Text(text = infraction.type, style = MaterialTheme.typography.bodyMedium, color = color)
                 Text(
-                    text = "ID ${infraction.trackId}",
+                    text = infraction.nombre ?: "Persona ${infraction.personaId}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
             Text(
-                text = infraction.rule,
+                text = textoRegla(infraction.rule),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

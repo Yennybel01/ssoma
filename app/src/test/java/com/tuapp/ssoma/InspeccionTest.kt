@@ -1,0 +1,124 @@
+package com.tuapp.ssoma
+
+import com.tuapp.ssoma.detection.BoundingBox
+import com.tuapp.ssoma.detection.ComplianceEvaluator
+import com.tuapp.ssoma.detection.Detection
+import com.tuapp.ssoma.detection.PersonInfo
+import com.tuapp.ssoma.detection.PersonTracker
+import com.tuapp.ssoma.recognition.EventoIdentidad
+import com.tuapp.ssoma.recognition.ExtractorIdentidad
+import com.tuapp.ssoma.recognition.IdentityManager
+import com.tuapp.ssoma.recognition.TrabajadorConocido
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class InspeccionTest {
+
+    private val caja = BoundingBox(100f, 100f, 200f, 500f)
+
+    private fun vector(i: Int) = FloatArray(4).also { it[i] = 1f }
+
+    private class Falso(
+        val cuerpos: Map<Int, FloatArray> = emptyMap(),
+        val caras: Map<Int, FloatArray> = emptyMap()
+    ) : ExtractorIdentidad {
+        override fun cuerpo(persona: PersonInfo) = cuerpos[persona.trackId]
+        override fun rostro(persona: PersonInfo) = caras[persona.trackId]
+    }
+
+    // ---------- Tracker ----------
+
+    @Test
+    fun `el tracker conserva el id tras una oclusion corta`() {
+        val tracker = PersonTracker()
+        fun persona(x: Float) = listOf(Detection("Person", 0.9f, BoundingBox(x, 100f, x + 100f, 500f)))
+        var x = 100f
+        repeat(5) { tracker.update(persona(x)); x += 5f }
+        repeat(4) { tracker.update(emptyList()); x += 5f }
+        assertEquals(listOf(1), tracker.update(persona(x)).map { it.trackId })
+    }
+
+    @Test
+    fun `una deteccion aislada no se publica`() {
+        val tracker = PersonTracker()
+        assertTrue(tracker.update(listOf(Detection("Person", 0.9f, caja))).isEmpty())
+    }
+
+    // ---------- Cumplimiento ----------
+
+    private fun evaluar(vararg epp: Detection): Set<String> {
+        val evaluador = ComplianceEvaluator()
+        val persona = PersonInfo(trackId = 1, boundingBox = caja, confidence = 0.9f, personaId = 1)
+        return (1..20).flatMap { evaluador.evaluate(listOf(persona), epp.toList(), 640).second }
+            .map { it.type }.toSet()
+    }
+
+    private val casco = Detection("helmet", 0.8f, BoundingBox(130f, 95f, 170f, 140f))
+    private val chaleco = Detection("vest", 0.8f, BoundingBox(110f, 180f, 190f, 320f))
+
+    @Test
+    fun `con casco y chaleco no hay infraccion`() {
+        assertTrue(evaluar(casco, chaleco).isEmpty())
+    }
+
+    @Test
+    fun `sin casco se detecta aunque tenga chaleco`() {
+        assertEquals(setOf("sin casco"), evaluar(casco.copy(label = "no_helmet"), chaleco))
+    }
+
+    @Test
+    fun `la misma persona con otro track no repite la infraccion`() {
+        val evaluador = ComplianceEvaluator()
+        val total = listOf(1, 2).sumOf { track ->
+            val p = PersonInfo(track, caja, 0.9f, personaId = 7)
+            (1..20).sumOf { evaluador.evaluate(listOf(p), listOf(casco), 640).second.size }
+        }
+        assertEquals(1, total) // un solo "sin chaleco"
+    }
+
+    // ---------- Identidad ----------
+
+    private fun IdentityManager.avanzar(track: Int, extractor: Falso, veces: Int): Pair<PersonInfo, List<EventoIdentidad>> {
+        val eventos = mutableListOf<EventoIdentidad>()
+        var ultimo = PersonInfo(track, caja, 0.9f)
+        repeat(veces) {
+            val (personas, nuevos) = procesar(listOf(PersonInfo(track, caja, 0.9f)), setOf(track), extractor)
+            ultimo = personas.first()
+            eventos += nuevos
+        }
+        return ultimo to eventos
+    }
+
+    @Test
+    fun `quien vuelve a entrar recupera su numero`() {
+        val identidades = IdentityManager()
+        val extractor = Falso(cuerpos = mapOf(1 to vector(0), 2 to vector(1), 3 to vector(0)))
+        assertEquals(1, identidades.avanzar(1, extractor, 5).first.personaId)
+        assertEquals(2, identidades.avanzar(2, extractor, 5).first.personaId)
+        assertEquals(1, identidades.avanzar(3, extractor, 5).first.personaId)
+    }
+
+    @Test
+    fun `el rostro identifica al trabajador`() {
+        val identidades = IdentityManager()
+        identidades.actualizarTrabajadores(listOf(TrabajadorConocido(9, "Ana", "A1", listOf(vector(2)))))
+        val extractor = Falso(mapOf(1 to vector(0)), mapOf(1 to vector(2)))
+        assertEquals("Ana", identidades.avanzar(1, extractor, 20).first.nombre)
+    }
+
+    @Test
+    fun `el mismo rostro con otra ropa se fusiona en una persona`() {
+        val identidades = IdentityManager()
+        identidades.actualizarTrabajadores(listOf(TrabajadorConocido(9, "Ana", "A1", listOf(vector(2)))))
+        val extractor = Falso(
+            cuerpos = mapOf(1 to vector(0), 2 to vector(1)),
+            caras = mapOf(1 to vector(2), 2 to vector(2))
+        )
+        identidades.avanzar(1, extractor, 20)
+        // Suficientes fotogramas para pasar también por los controles de continuidad
+        val (persona, eventos) = identidades.avanzar(2, extractor, 40)
+        assertEquals(1, persona.personaId)
+        assertTrue(eventos.any { it is EventoIdentidad.Fusion })
+    }
+}

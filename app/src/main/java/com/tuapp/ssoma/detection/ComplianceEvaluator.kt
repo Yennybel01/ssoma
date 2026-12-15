@@ -1,5 +1,10 @@
 package com.tuapp.ssoma.detection
 
+/**
+ * Decide si una persona incumple el uso de EPP mirando una ventana de fotogramas, no uno solo.
+ * El historial va por track; el registro de infracciones va por persona re-identificada, así
+ * quien sale y vuelve a entrar no genera la misma infracción dos veces.
+ */
 class ComplianceEvaluator(
     private val windowFrames: Int = 20,
     private val minFramesExplicit: Int = 8,
@@ -7,199 +12,129 @@ class ComplianceEvaluator(
     private val minPersonHeightRatio: Float = 0.30f,
     private val headZoneTop: Float = -0.15f,
     private val headZoneBottom: Float = 0.30f,
-    private val torsoZoneTop: Float = 0.20f,
+    private val torsoZoneTop: Float = 0.15f,
     private val torsoZoneBottom: Float = 0.75f,
     private val margin: Float = 0.10f
 ) {
-
-    private val history = mutableMapOf<Int, MutableList<FrameStatus>>()
-    private val registered = mutableSetOf<Pair<Int, String>>()
-    private var nFrame = 0
-
-    data class FrameStatus(
-        val helmet: String,
-        val vest: String,
-        val isClose: Boolean
-    )
-
-    data class PersonResult(
-        val trackId: Int,
-        val bbox: BoundingBox,
-        val confidence: Float,
-        var helmetStatus: String = "unknown",
-        var vestStatus: String = "unknown",
-        val infractions: MutableSet<String> = mutableSetOf(),
-        val pending: MutableSet<String> = mutableSetOf()
-    ) {
-        fun toPersonInfo(): PersonInfo {
-            return PersonInfo(
-                trackId = trackId,
-                boundingBox = bbox,
-                confidence = confidence,
-                hasHelmet = helmetStatus == "yes",
-                hasVest = vestStatus == "yes",
-                helmetStatus = helmetStatus,
-                vestStatus = vestStatus,
-                infractions = infractions
-            )
-        }
+    private enum class Epp(val si: String, val no: String, val infraccion: String) {
+        CASCO("helmet", "no_helmet", "sin casco"),
+        CHALECO("vest", "no_vest", "sin chaleco")
     }
+
+    /** [evaluable]: la persona está cerca y la zona del EPP se ve, así que su ausencia cuenta. */
+    private class Observacion(val estado: String, val evaluable: Boolean)
+
+    private val history = mutableMapOf<Pair<Int, Epp>, MutableList<Observacion>>()
+    private val registered = mutableSetOf<Pair<Int, String>>()
 
     data class NewInfraction(
         val trackId: Int,
+        val personaId: Int,
         val type: String,
         val rule: String,
-        val bbox: BoundingBox
+        val bbox: BoundingBox,
+        val nombre: String? = null
     )
 
     fun evaluate(
         persons: List<PersonInfo>,
         detections: List<Detection>,
         imageHeight: Int
-    ): Pair<Map<Int, PersonResult>, List<NewInfraction>> {
-        nFrame++
-        val results = mutableMapOf<Int, PersonResult>()
-        val newInfractions = mutableListOf<NewInfraction>()
+    ): Pair<List<PersonInfo>, List<NewInfraction>> {
+        val nuevas = mutableListOf<NewInfraction>()
 
-        for (person in persons) {
-            val helmetStatus = evaluateEpp(
-                person.boundingBox, detections, 1, 3,
-                headZoneTop, headZoneBottom
-            )
-            val vestStatus = evaluateEpp(
-                person.boundingBox, detections, 2, 4,
-                torsoZoneTop, torsoZoneBottom
-            )
-            val isClose = (person.boundingBox.bottom - person.boundingBox.top) / imageHeight >= minPersonHeightRatio
+        val evaluadas = persons.map { person ->
+            val box = person.boundingBox
+            val cerca = box.height / imageHeight >= minPersonHeightRatio
+            // Si la caja toca el borde superior, la cabeza puede estar fuera de la imagen
+            val cabezaVisible = box.top > imageHeight * 0.02f
 
-            val frameStatus = FrameStatus(helmetStatus, vestStatus, isClose)
-            history.getOrPut(person.trackId) { mutableListOf() }.add(frameStatus)
+            val casco = estadoEpp(box, detections, Epp.CASCO, headZoneTop, headZoneBottom)
+            val chaleco = estadoEpp(box, detections, Epp.CHALECO, torsoZoneTop, torsoZoneBottom)
+            registrar(person.trackId, Epp.CASCO, Observacion(casco, cerca && cabezaVisible))
+            registrar(person.trackId, Epp.CHALECO, Observacion(chaleco, cerca))
 
-            val personHistory = history[person.trackId]!!
-            if (personHistory.size > windowFrames) {
-                personHistory.removeAt(0)
+            val activas = mutableSetOf<String>()
+            for (epp in Epp.entries) {
+                val regla = reglaIncumplida(person.trackId, epp) ?: continue
+                activas += epp.infraccion
+                // Sin identidad todavía: se registra en cuanto la re-identificación la resuelva
+                val persona = person.personaId ?: continue
+                if (registered.add(persona to epp.infraccion)) {
+                    nuevas += NewInfraction(
+                        person.trackId, persona, epp.infraccion, regla, box, person.nombre
+                    )
+                }
             }
-
-            val result = PersonResult(
-                trackId = person.trackId,
-                bbox = person.boundingBox,
-                confidence = person.confidence,
-                helmetStatus = helmetStatus,
-                vestStatus = vestStatus
-            )
-
-            checkInfraction(person.trackId, 0, "sin casco", result, newInfractions, person.boundingBox)
-            checkInfraction(person.trackId, 1, "sin chaleco", result, newInfractions, person.boundingBox)
-
-            results[person.trackId] = result
+            person.copy(helmetStatus = casco, vestStatus = chaleco, infractions = activas)
         }
-
-        return results to newInfractions
+        return evaluadas to nuevas
     }
 
-    private fun evaluateEpp(
-        bbox: BoundingBox,
+    private fun registrar(trackId: Int, epp: Epp, obs: Observacion) {
+        val lista = history.getOrPut(trackId to epp) { mutableListOf() }
+        lista.add(obs)
+        if (lista.size > windowFrames) lista.removeAt(0)
+    }
+
+    /** El centro del EPP debe caer dentro de la zona (cabeza o torso) de la persona. */
+    private fun estadoEpp(
+        person: BoundingBox,
         detections: List<Detection>,
-        classYes: Int,
-        classNo: Int,
+        epp: Epp,
         yFrom: Float,
         yTo: Float
     ): String {
-        var hasYes = false
-        var hasNo = false
-
-        val centerX = (bbox.left + bbox.right) / 2
-        val centerY = (bbox.top + bbox.bottom) / 2
-        val width = bbox.right - bbox.left
-        val height = bbox.bottom - bbox.top
-
-        val marginW = width * margin
-
-        for (det in detections) {
-            val isYes = when (classYes) {
-                1 -> det.label == "helmet"
-                2 -> det.label == "vest"
-                else -> false
-            }
-            val isNo = when (classNo) {
-                3 -> det.label == "no_helmet"
-                4 -> det.label == "no_vest"
-                else -> false
-            }
-
-            val detCenterX = (det.boundingBox.left + det.boundingBox.right) / 2
-            val detCenterY = (det.boundingBox.top + det.boundingBox.bottom) / 2
-
-            val inZoneX = (det.boundingBox.left - marginW) <= centerX && centerX <= (det.boundingBox.right + marginW)
-            val inZoneY = (bbox.top + yFrom * height) <= centerY && centerY <= (bbox.top + yTo * height)
-
-            if (isYes && inZoneX && inZoneY) hasYes = true
-            if (isNo && inZoneX && inZoneY) hasNo = true
+        val marginW = person.width * margin
+        val enZona = detections.filter { det ->
+            val b = det.boundingBox
+            b.centerX in (person.left - marginW)..(person.right + marginW) &&
+                b.centerY in (person.top + yFrom * person.height)..(person.top + yTo * person.height)
         }
-
-        return if (hasYes && !hasNo) "yes"
-        else if (hasNo) "no"
-        else "unknown"
+        val si = enZona.filter { it.label == epp.si }.maxOfOrNull { it.confidence } ?: 0f
+        val no = enZona.filter { it.label == epp.no }.maxOfOrNull { it.confidence } ?: 0f
+        return when {
+            si == 0f && no == 0f -> "unknown"
+            si > no -> "yes"
+            else -> "no"
+        }
     }
 
-    private fun checkInfraction(
-        trackId: Int,
-        idx: Int,
-        type: String,
-        result: PersonResult,
-        newInfractions: MutableList<NewInfraction>,
-        bbox: BoundingBox
-    ) {
-        val personHistory = history[trackId] ?: return
-
-        val nNo = personHistory.count { e ->
-            when (idx) {
-                0 -> e.helmet == "no"
-                1 -> e.vest == "no"
-                else -> false
-            }
+    private fun reglaIncumplida(trackId: Int, epp: Epp): String? {
+        val lista = history[trackId to epp] ?: return null
+        val si = lista.count { it.estado == "yes" }
+        val no = lista.count { it.estado == "no" }
+        val ausente = lista.count { it.estado != "yes" && it.evaluable }
+        return when {
+            no >= minFramesExplicit && no > si -> REGLA_EXPLICITA
+            ausente >= minFramesAbsence -> REGLA_AUSENCIA
+            else -> null
         }
+    }
 
-        val nAbsence = personHistory.count { e ->
-            val isNotYes = when (idx) {
-                0 -> e.helmet != "yes"
-                1 -> e.vest != "yes"
-                else -> false
-            }
-            isNotYes && e.isClose
-        }
+    /** La persona [origen] resultó ser [destino]. */
+    fun fusionar(origen: Int, destino: Int) {
+        val tipos = registered.filter { it.first == origen }
+        registered.removeAll(tipos.toSet())
+        tipos.forEach { registered += destino to it.second }
+    }
 
-        var rule: String? = null
-        if (nNo >= minFramesExplicit) {
-            rule = "deteccion_explicita"
-        } else if (nAbsence >= minFramesAbsence) {
-            rule = "ausencia_de_epp"
-        }
+    /** El track pasó a ser otra persona: su historial anterior no le pertenece. */
+    fun olvidarTrack(trackId: Int) {
+        history.keys.removeAll { it.first == trackId }
+    }
 
-        if (rule != null) {
-            result.infractions.add(type)
-            val pair = trackId to type
-            if (pair !in registered) {
-                registered.add(pair)
-                newInfractions.add(NewInfraction(trackId, type, rule, bbox))
-            }
-        } else {
-            val pendingCount = personHistory.count { e ->
-                when (idx) {
-                    0 -> e.helmet == "no" || (e.helmet == "unknown" && e.isClose)
-                    1 -> e.vest == "no" || (e.vest == "unknown" && e.isClose)
-                    else -> false
-                }
-            }
-            if (pendingCount >= 3) {
-                result.pending.add(type)
-            }
-        }
+    fun conservarTracks(vivos: Set<Int>) {
+        history.keys.removeAll { it.first !in vivos }
     }
 
     fun reset() {
         history.clear()
         registered.clear()
-        nFrame = 0
+    }
+
+    companion object {
+        const val REGLA_EXPLICITA = "deteccion_explicita"
+        const val REGLA_AUSENCIA = "ausencia_de_epp"
     }
 }
