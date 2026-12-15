@@ -1,0 +1,26 @@
+package com.tuapp.ssoma.database
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "rondas")
+data class RondaEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Int = 0,
+
+    @ColumnInfo(name = "fecha_inicio")
+    val fechaInicio: String = "",
+
+    @ColumnInfo(name = "fecha_fin")
+    val fechaFin: String = "",
+
+    @ColumnInfo(name = "duracion_seg")
+    val duracionSeg: Float = 0f,
+
+    @ColumnInfo(name = "total_infracciones")
+    val totalInfracciones: Int = 0,
+
+    @ColumnInfo(name = "fuente")
+    val fuente: String = ""
+)
