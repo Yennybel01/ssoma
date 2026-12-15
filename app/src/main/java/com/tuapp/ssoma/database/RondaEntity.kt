@@ -29,5 +29,14 @@ data class RondaEntity(
     val totalPersonas: Int = 0,
 
     @ColumnInfo(name = "reporte_path", defaultValue = "")
-    val reportePath: String = ""
+    val reportePath: String = "",
+
+    @ColumnInfo(name = "lugar", defaultValue = "")
+    val lugar: String = "",
+
+    @ColumnInfo(name = "supervisor", defaultValue = "")
+    val supervisor: String = "",
+
+    @ColumnInfo(name = "distancia_m", defaultValue = "0")
+    val distanciaM: Float = 0f
 )

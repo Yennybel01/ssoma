@@ -5,6 +5,9 @@ import com.tuapp.ssoma.detection.ComplianceEvaluator
 import com.tuapp.ssoma.detection.Detection
 import com.tuapp.ssoma.detection.PersonInfo
 import com.tuapp.ssoma.detection.PersonTracker
+import com.tuapp.ssoma.odometry.Encuadre
+import com.tuapp.ssoma.odometry.PuntoMapa
+import com.tuapp.ssoma.odometry.Rotacion
 import com.tuapp.ssoma.recognition.EventoIdentidad
 import com.tuapp.ssoma.recognition.ExtractorIdentidad
 import com.tuapp.ssoma.recognition.IdentityManager
@@ -25,6 +28,35 @@ class InspeccionTest {
     ) : ExtractorIdentidad {
         override fun cuerpo(persona: PersonInfo) = cuerpos[persona.trackId]
         override fun rostro(persona: PersonInfo) = caras[persona.trackId]
+    }
+
+    // ---------- Recorrido ----------
+
+    @Test
+    fun `con el celular vertical la camara ya esta nivelada`() {
+        val r = Rotacion.desdeGravedad(floatArrayOf(0f, 9.8f, 0f))
+        for (i in 0..8) assertEquals(Rotacion.IDENTIDAD.m[i], r.m[i], 1e-6)
+    }
+
+    @Test
+    fun `con el celular inclinado la gravedad apunta hacia abajo en el mapa`() {
+        // Inclinado 30 grados: la gravedad se reparte entre los ejes y, z del celular
+        val r = Rotacion.desdeGravedad(floatArrayOf(0f, 8.487f, 4.9f))
+        val abajo = r * doubleArrayOf(0.0, 0.866, 0.5)
+        assertEquals(0.0, abajo[0], 1e-3)
+        assertEquals(1.0, abajo[1], 1e-3)
+        assertEquals(0.0, abajo[2], 1e-3)
+    }
+
+    @Test
+    fun `el recorrido completo entra en el dibujo`() {
+        val puntos = listOf(PuntoMapa(-3f, 0f), PuntoMapa(20f, 5f), PuntoMapa(4f, 40f))
+        val e = Encuadre(puntos, 300f, 200f, 10f)
+        for (p in puntos) {
+            assertTrue(e.x(p) in 9.9f..290.1f)
+            assertTrue(e.y(p) in 9.9f..190.1f)
+        }
+        assertTrue(e.y(puntos[2]) < e.y(puntos[0])) // adelante es arriba
     }
 
     // ---------- Tracker ----------

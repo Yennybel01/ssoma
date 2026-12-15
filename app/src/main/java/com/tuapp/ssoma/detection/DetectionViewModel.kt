@@ -3,45 +3,63 @@ package com.tuapp.ssoma.detection
 import ai.onnxruntime.OrtException
 import android.content.Context
 import android.graphics.Bitmap
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.SystemClock
 import android.util.Log
+import androidx.camera.core.ImageProxy
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tuapp.ssoma.Fechas
+import com.tuapp.ssoma.Preferencias
+import com.tuapp.ssoma.camera.aGris
+import com.tuapp.ssoma.camera.focalRelativa
 import com.tuapp.ssoma.database.DatabaseRepository
+import com.tuapp.ssoma.database.IncidenciaDetalle
 import com.tuapp.ssoma.database.InfractionEntity
+import com.tuapp.ssoma.database.MarcadorEntity
 import com.tuapp.ssoma.database.PersonaEntity
+import com.tuapp.ssoma.database.PuntoRecorridoEntity
 import com.tuapp.ssoma.database.RondaEntity
+import com.tuapp.ssoma.odometry.EstadoRecorrido
+import com.tuapp.ssoma.odometry.PuntoMapa
+import com.tuapp.ssoma.odometry.VisualOdometry
 import com.tuapp.ssoma.recognition.EventoIdentidad
 import com.tuapp.ssoma.recognition.FaceEngine
 import com.tuapp.ssoma.recognition.FrameExtractor
 import com.tuapp.ssoma.recognition.IdentityManager
 import com.tuapp.ssoma.recognition.ReIdExtractor
 import com.tuapp.ssoma.recognition.recortar
+import com.tuapp.ssoma.reporting.MarcadoresPdf
 import com.tuapp.ssoma.reporting.ReportManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.opencv.android.OpenCVLoader
+import org.opencv.core.CvException
 import java.io.File
 import java.io.IOException
 import java.util.Date
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 class DetectionViewModel(context: Context) : ViewModel() {
 
     private val appContext = context.applicationContext
 
-    private val _detections = MutableStateFlow<List<Detection>>(emptyList())
-    val detections: StateFlow<List<Detection>> = _detections.asStateFlow()
-
     private val _persons = MutableStateFlow<List<PersonInfo>>(emptyList())
     val persons: StateFlow<List<PersonInfo>> = _persons.asStateFlow()
-
-    private val _infractions = MutableStateFlow<List<ComplianceEvaluator.NewInfraction>>(emptyList())
-    val infractions: StateFlow<List<ComplianceEvaluator.NewInfraction>> = _infractions.asStateFlow()
 
     /** Ronda en curso; null si no hay ninguna. */
     private val _rondaId = MutableStateFlow<Int?>(null)
@@ -65,8 +83,32 @@ class DetectionViewModel(context: Context) : ViewModel() {
     private val repository = DatabaseRepository.getInstance(appContext)
     private val reportes = ReportManager(appContext)
 
+    private val preferencias = Preferencias.getInstance(appContext)
+
+    val datos: StateFlow<Preferencias.Datos> = preferencias.datos
+
     val rondas: StateFlow<List<RondaEntity>> = repository.rondasFinalizadas
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val pendientes: StateFlow<List<IncidenciaDetalle>> = repository.incidenciasPendientes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Incidencias de la ronda en curso. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val incidencias: StateFlow<List<IncidenciaDetalle>> = _rondaId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList<IncidenciaDetalle>()) else repository.incidenciasDeRonda(id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Nombre de cada marcador ArUco registrado. */
+    val marcadores: StateFlow<List<MarcadorEntity>> = repository.marcadores
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _recorrido = MutableStateFlow(EstadoRecorrido())
+    val recorrido: StateFlow<EstadoRecorrido> = _recorrido.asStateFlow()
+
+    /** Fotogramas analizados por segundo. */
+    private val _fps = MutableStateFlow(0)
+    val fps: StateFlow<Int> = _fps.asStateFlow()
 
     // Los modelos se cargan con el primer fotograma, en el hilo de análisis
     private val detector by lazy { EppDetector.getInstance(appContext) }
@@ -79,6 +121,27 @@ class DetectionViewModel(context: Context) : ViewModel() {
     private val identidades = IdentityManager()
     private val evaluador = ComplianceEvaluator()
     private var inicioRonda = 0L
+    private var inicioFps = 0L
+    private var cuentaFps = 0
+
+    // Odometría: solo se usa desde el hilo de la cámara
+    private val openCvListo by lazy { OpenCVLoader.initLocal() }
+    private val focal by lazy { focalRelativa(appContext) * VisualOdometry.LADO }
+    private var odometria: VisualOdometry? = null
+    private var rondaOdometria: Int? = null
+    @Volatile private var guardadoRecorrido = 0L
+
+    private val sensores = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val sensorGravedad = sensores.getDefaultSensor(Sensor.TYPE_GRAVITY)
+
+    @Volatile private var gravedad: FloatArray? = null
+    private val escuchaGravedad = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            gravedad = event.values.clone()
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
+    }
 
     init {
         // Dispatchers.Default: esperar el lock en el hilo principal trabaría la pantalla
@@ -86,6 +149,9 @@ class DetectionViewModel(context: Context) : ViewModel() {
             repository.trabajadoresConocidos.collect { lista ->
                 synchronized(lock) { identidades.actualizarTrabajadores(lista) }
             }
+        }
+        sensorGravedad?.let {
+            sensores.registerListener(escuchaGravedad, it, SensorManager.SENSOR_DELAY_UI)
         }
         // ocupado impide iniciar una ronda nueva mientras se cierran las que quedaron abiertas
         _ocupado.value = true
@@ -105,11 +171,83 @@ class DetectionViewModel(context: Context) : ViewModel() {
         try {
             val todas = detector.detect(bitmap)
             synchronized(lock) { analizar(bitmap, todas) }
+            medirFps()
         } catch (e: OrtException) {
             Log.e(TAG, "Error al ejecutar los modelos", e)
             _mensaje.value = "Error al ejecutar los modelos: ${e.message}"
         }
     }
+
+    private fun medirFps() {
+        cuentaFps++
+        val ahora = SystemClock.elapsedRealtime()
+        val pasado = ahora - inicioFps
+        if (pasado >= 1000) {
+            _fps.value = (cuentaFps * 1000f / pasado).roundToInt()
+            cuentaFps = 0
+            inicioFps = ahora
+        }
+    }
+
+    /** Se llama con cada imagen, en el hilo de la cámara: actualiza el recorrido. */
+    fun procesarImagen(imagen: ImageProxy) {
+        val ronda = _rondaId.value
+        if (ronda == null) {
+            odometria = null
+            rondaOdometria = null
+            return
+        }
+        if (!openCvListo) return
+        if (rondaOdometria != ronda) {
+            // Sin la gravedad el mapa saldría inclinado: se espera la primera lectura
+            if (sensorGravedad != null && gravedad == null) return
+            odometria = VisualOdometry(focal, VisualOdometry.LADO_MARCADOR_M, gravedad)
+            rondaOdometria = ronda
+        }
+        val calculo = odometria ?: return
+        val gris = imagen.aGris()
+        val estado = try {
+            calculo.procesar(gris, imagen.imageInfo.timestamp / 1e9)
+        } catch (e: CvException) {
+            Log.e(TAG, "Error en la odometría", e)
+            return
+        } finally {
+            gris.release()
+        }
+
+        // Sin tomar el lock: la detección lo retiene mucho y aquí se perderían imágenes
+        if (_rondaId.value != ronda) return
+        _recorrido.value = estado
+        // Guardado periódico: si la app se cierra no se pierde el recorrido
+        val ahora = SystemClock.elapsedRealtime()
+        if (ahora - guardadoRecorrido > 10_000) {
+            guardadoRecorrido = ahora
+            guardarRecorrido(ronda, estado)
+        }
+    }
+
+    private fun guardarRecorrido(ronda: Int, estado: EstadoRecorrido) {
+        repository.guardarRecorrido(
+            ronda, estado.ruta.mapIndexed { i, p -> PuntoRecorridoEntity(ronda, i, p.x, p.z) }
+        )
+    }
+
+    /** Nombre del marcador más cercano (hasta 10 m); si no hay, el lugar de la ronda. */
+    private fun ubicacion(estado: EstadoRecorrido): String {
+        val cercano = estado.marcadores.minByOrNull { (_, p) ->
+            hypot(p.x - estado.posicion.x, p.z - estado.posicion.z)
+        }
+        if (cercano != null) {
+            val p = cercano.value
+            if (hypot(p.x - estado.posicion.x, p.z - estado.posicion.z) <= 10f) {
+                return nombreMarcador(cercano.key)
+            }
+        }
+        return preferencias.datos.value.lugar
+    }
+
+    fun nombreMarcador(id: Int): String =
+        marcadores.value.firstOrNull { it.id == id }?.nombre ?: "Marcador $id"
 
     private fun analizar(bitmap: Bitmap, todas: List<Detection>) {
         val (personas, epp) = todas.partition { it.label == "Person" }
@@ -126,7 +264,6 @@ class DetectionViewModel(context: Context) : ViewModel() {
         val (evaluadas, nuevas) = evaluador.evaluate(identificadas, epp, bitmap.height)
 
         _frameSize.value = bitmap.width to bitmap.height
-        _detections.value = epp
         _persons.value = evaluadas
 
         // Sin ronda activa solo se muestra la detección; no se registra nada
@@ -146,11 +283,6 @@ class DetectionViewModel(context: Context) : ViewModel() {
             }
 
             is EventoIdentidad.Identificada -> {
-                _infractions.update { lista ->
-                    lista.map {
-                        if (it.personaId == evento.numero) it.copy(nombre = evento.trabajador.nombre) else it
-                    }
-                }
                 if (ronda != null) {
                     repository.identificarPersona(
                         ronda, evento.numero, evento.trabajador, evento.similitud
@@ -160,15 +292,6 @@ class DetectionViewModel(context: Context) : ViewModel() {
 
             is EventoIdentidad.Fusion -> {
                 evaluador.fusionar(evento.origen, evento.destino)
-                _infractions.update { lista ->
-                    lista.map {
-                        if (it.personaId == evento.origen) {
-                            it.copy(personaId = evento.destino, nombre = evento.nombre)
-                        } else {
-                            it
-                        }
-                    }.distinctBy { it.personaId to it.type }
-                }
                 if (ronda != null) repository.fusionarPersonas(ronda, evento.origen, evento.destino)
             }
 
@@ -181,7 +304,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
         frame: Bitmap,
         ronda: Int
     ) {
-        _infractions.update { it + infraccion }
+        val camino = _recorrido.value
         val ahora = Date()
         repository.guardarInfraccion(
             InfractionEntity(
@@ -196,7 +319,9 @@ class DetectionViewModel(context: Context) : ViewModel() {
                 bboxRight = infraccion.bbox.right,
                 bboxBottom = infraccion.bbox.bottom,
                 personaId = infraccion.personaId,
-                evidencia = guardarEvidencia(frame, infraccion, ronda, ahora)
+                evidencia = guardarEvidencia(frame, infraccion, ronda, ahora),
+                ubicacion = ubicacion(camino),
+                punto = camino.ruta.size - 1
             )
         )
     }
@@ -242,13 +367,21 @@ class DetectionViewModel(context: Context) : ViewModel() {
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val ahora = Date()
-                val id = repository.crearRonda(Fechas.fechaHora(ahora), fuente)
+                val id = repository.crearRonda(
+                    RondaEntity(
+                        fechaInicio = Fechas.fechaHora(ahora),
+                        fuente = fuente,
+                        lugar = preferencias.datos.value.lugar,
+                        supervisor = preferencias.datos.value.supervisor
+                    )
+                )
                 synchronized(lock) {
                     // Cada ronda empieza sin personas ni historial de la anterior
                     tracker.reset()
                     identidades.reset()
                     evaluador.reset()
-                    _infractions.value = emptyList()
+                    _recorrido.value = EstadoRecorrido()
+                    guardadoRecorrido = 0L
                     inicioRonda = ahora.time
                     _rondaId.value = id
                 }
@@ -265,8 +398,13 @@ class DetectionViewModel(context: Context) : ViewModel() {
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val ahora = Date()
-                val id = synchronized(lock) { _rondaId.value.also { _rondaId.value = null } }
-                    ?: return@launch
+                val id = synchronized(lock) {
+                    _rondaId.value?.also {
+                        guardarRecorrido(it, _recorrido.value)
+                        _rondaId.value = null
+                    }
+                } ?: return@launch
+                _fps.value = 0
                 repository.finalizarRonda(
                     id, Fechas.fechaHora(ahora), (ahora.time - inicioRonda) / 1000f
                 )
@@ -288,6 +426,46 @@ class DetectionViewModel(context: Context) : ViewModel() {
             val pdf = reportes.obtener(rondaId)
             if (pdf != null) accion(pdf) else _mensaje.value = "No se pudo generar el PDF"
         }
+    }
+
+    fun guardarDatos(supervisor: String, lugar: String) = preferencias.guardar(supervisor, lugar)
+
+    fun incidencia(id: Int): Flow<IncidenciaDetalle?> = repository.incidencia(id)
+
+    fun incidenciasDeRonda(id: Int): Flow<List<IncidenciaDetalle>> = repository.incidenciasDeRonda(id)
+
+    suspend fun recorridoDeRonda(id: Int): List<PuntoMapa> =
+        repository.getRecorrido(id).map { PuntoMapa(it.x, it.z) }
+
+    fun cambiarEstado(incidenciaId: Int, estado: String) {
+        viewModelScope.launch { repository.cambiarEstado(incidenciaId, estado) }
+    }
+
+    fun guardarMarcador(id: Int, nombre: String) {
+        viewModelScope.launch { repository.guardarMarcador(MarcadorEntity(id, nombre.trim())) }
+    }
+
+    fun eliminarMarcador(id: Int) {
+        viewModelScope.launch { repository.eliminarMarcador(id) }
+    }
+
+    /** Crea las hojas para imprimir y las entrega a [accion]. */
+    fun imprimirMarcadores(accion: (File) -> Unit) {
+        viewModelScope.launch {
+            val pdf = withContext(Dispatchers.IO) {
+                try {
+                    MarcadoresPdf.generar(appContext, marcadores.value)
+                } catch (e: IOException) {
+                    Log.e(TAG, "No se pudieron generar los marcadores", e)
+                    null
+                }
+            }
+            if (pdf != null) accion(pdf) else _mensaje.value = "No se pudieron generar los marcadores"
+        }
+    }
+
+    override fun onCleared() {
+        sensores.unregisterListener(escuchaGravedad)
     }
 
     fun reporteVisto() {

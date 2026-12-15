@@ -18,6 +18,10 @@ android {
         versionCode = 1
         versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // OpenCV y ONNX Runtime son grandes: solo celulares y emulador de 64 bits
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     buildTypes {
@@ -34,6 +38,10 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    packaging {
+        // OpenCV la incluye y otra librería nativa puede traer la misma copia
+        jniLibs.pickFirsts += "**/libc++_shared.so"
     }
 }
 
@@ -61,6 +69,9 @@ dependencies {
 
     // ONNX Runtime (Android)
     implementation(libs.onnxruntime.android)
+
+    // OpenCV (odometría visual y ArUco)
+    implementation(libs.opencv)
 
     // Room
     implementation(libs.androidx.room.runtime)

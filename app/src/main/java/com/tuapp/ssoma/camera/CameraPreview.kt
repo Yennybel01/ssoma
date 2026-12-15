@@ -7,6 +7,7 @@ import android.util.Size
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -24,12 +25,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** [onFrameAvailable] se llama en un hilo de fondo, de a un fotograma por vez. */
+/**
+ * [onImage] recibe todos los fotogramas en el hilo de la cámara y debe ser rápido.
+ * [onFrameAvailable] corre en otro hilo y solo recibe un fotograma cuando terminó con el anterior.
+ */
 @Composable
 fun CameraPreview(
     modifier: Modifier = Modifier,
     frontal: Boolean = false,
+    onImage: ((ImageProxy) -> Unit)? = null,
     onFrameAvailable: ((Bitmap) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -42,9 +48,12 @@ fun CameraPreview(
         }
     }
     val frameCallback = rememberUpdatedState(onFrameAvailable)
+    val imageCallback = rememberUpdatedState(onImage)
 
     DisposableEffect(lifecycleOwner, frontal) {
         val analysisExecutor = Executors.newSingleThreadExecutor()
+        val frameExecutor = Executors.newSingleThreadExecutor()
+        val procesando = AtomicBoolean(false)
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         var liberar: (() -> Unit)? = null
         var descartado = false
@@ -83,17 +92,27 @@ fun CameraPreview(
 
                 imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                     try {
-                        frameCallback.value?.let { callback ->
-                            val rotation = imageProxy.imageInfo.rotationDegrees
-                            var bmp = imageProxy.toBitmap()
-                            if (rotation != 0) {
-                                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-                                bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+                        imageCallback.value?.invoke(imageProxy)
+                        val callback = frameCallback.value
+                        if (callback != null && procesando.compareAndSet(false, true)) {
+                            val frame = try {
+                                imageProxy.aBitmapVertical()
+                            } catch (e: Exception) {
+                                procesando.set(false)
+                                throw e
                             }
-                            callback(bmp)
+                            frameExecutor.execute {
+                                try {
+                                    callback(frame)
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "Error al analizar el fotograma", e)
+                                } finally {
+                                    procesando.set(false)
+                                }
+                            }
                         }
                     } catch (e: Exception) {
-                        Log.e(TAG, "Error al analizar el fotograma", e)
+                        Log.e(TAG, "Error al leer el fotograma", e)
                     } finally {
                         imageProxy.close()
                     }
@@ -117,6 +136,7 @@ fun CameraPreview(
             descartado = true
             liberar?.invoke()
             analysisExecutor.shutdown()
+            frameExecutor.shutdown()
         }
     }
 
@@ -124,6 +144,14 @@ fun CameraPreview(
         factory = { previewView },
         modifier = modifier.fillMaxSize()
     )
+}
+
+private fun ImageProxy.aBitmapVertical(): Bitmap {
+    val bmp = toBitmap()
+    val rotation = imageInfo.rotationDegrees
+    if (rotation == 0) return bmp
+    val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+    return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
 }
 
 private const val TAG = "CameraPreview"

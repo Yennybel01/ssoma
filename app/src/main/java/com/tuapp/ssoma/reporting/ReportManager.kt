@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.tuapp.ssoma.Fechas
 import com.tuapp.ssoma.database.DatabaseRepository
+import com.tuapp.ssoma.database.EstadoIncidencia
+import com.tuapp.ssoma.odometry.PuntoMapa
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -28,8 +30,10 @@ class ReportManager(context: Context) {
         try {
             generador.generar(
                 ronda,
-                repository.getInfraccionesDeRonda(rondaId),
+                repository.getInfraccionesDeRonda(rondaId)
+                    .filter { it.estado != EstadoIncidencia.DESCARTADA },
                 repository.getPersonasDeRonda(rondaId),
+                repository.getRecorrido(rondaId).map { PuntoMapa(it.x, it.z) },
                 archivo
             )
             repository.guardarReporte(rondaId, archivo.path)

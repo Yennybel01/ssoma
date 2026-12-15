@@ -20,6 +20,15 @@ object Fechas {
         null
     }
 
+    /** "2026-12-14 09:12:00" -> "14 dic. 2026". */
+    fun fechaCorta(texto: String): String = mostrar(texto, "d MMM yyyy")
+
+    /** "2026-12-14 09:12:00" -> "09:12 a. m.". */
+    fun horaCorta(texto: String): String = mostrar(texto, "hh:mm a")
+
+    private fun mostrar(texto: String, formato: String): String =
+        leer(texto)?.let { SimpleDateFormat(formato, Locale.forLanguageTag("es-PE")).format(it) } ?: texto
+
     fun duracion(segundos: Int): String =
         String.format(Locale.US, "%02d:%02d:%02d", segundos / 3600, segundos / 60 % 60, segundos % 60)
 }

@@ -15,13 +15,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,7 +31,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,8 +50,9 @@ import com.tuapp.ssoma.camera.CameraPreview
 import com.tuapp.ssoma.database.TrabajadorEntity
 import com.tuapp.ssoma.recognition.RegistroViewModel
 
+/** [camaraLibre] es false durante una ronda: la cámara está ocupada y no se puede registrar. */
 @Composable
-fun TrabajadoresScreen(onVolver: () -> Unit) {
+fun TrabajadoresScreen(onVolver: () -> Unit, camaraLibre: Boolean) {
     val appContext = LocalContext.current.applicationContext
     val viewModel: RegistroViewModel = viewModel(
         factory = viewModelFactory { initializer { RegistroViewModel(appContext) } }
@@ -66,37 +64,41 @@ fun TrabajadoresScreen(onVolver: () -> Unit) {
     if (registrando) {
         RegistroTrabajador(viewModel, onVolver = { registrando = false })
     } else {
-        ListaTrabajadores(viewModel, onVolver = onVolver, onAgregar = { registrando = true })
+        ListaTrabajadores(viewModel, onVolver, onAgregar = { registrando = true }, camaraLibre)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ListaTrabajadores(
     viewModel: RegistroViewModel,
     onVolver: () -> Unit,
-    onAgregar: () -> Unit
+    onAgregar: () -> Unit,
+    camaraLibre: Boolean
 ) {
     val trabajadores by viewModel.trabajadores.collectAsState()
     var porEliminar by remember { mutableStateOf<TrabajadorEntity?>(null) }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Trabajadores") },
-                navigationIcon = { BotonVolver(onVolver) }
-            )
+            BarraSuperior("Trabajadores", onVolver)
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = onAgregar) {
-                Icon(Icons.Default.Add, contentDescription = "Registrar trabajador")
+            if (camaraLibre) {
+                FloatingActionButton(onClick = onAgregar) {
+                    Icon(Icons.Default.Add, contentDescription = "Registrar trabajador")
+                }
             }
         }
     ) { padding ->
         if (trabajadores.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text("Registre trabajadores para reconocerlos por el rostro.")
-            }
+            MensajeVacio(
+                if (camaraLibre) {
+                    "Registre trabajadores para reconocerlos por el rostro."
+                } else {
+                    "Finalice la ronda para registrar trabajadores."
+                },
+                Modifier.padding(padding)
+            )
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(padding)) {
                 items(trabajadores, key = { it.id }) { t ->
@@ -135,7 +137,6 @@ private fun ListaTrabajadores(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RegistroTrabajador(viewModel: RegistroViewModel, onVolver: () -> Unit) {
     val captura by viewModel.captura.collectAsState()
@@ -152,10 +153,7 @@ private fun RegistroTrabajador(viewModel: RegistroViewModel, onVolver: () -> Uni
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Registrar trabajador") },
-                navigationIcon = { BotonVolver(onVolver) }
-            )
+            BarraSuperior("Registrar trabajador", onVolver)
         }
     ) { padding ->
         Column(
@@ -201,8 +199,8 @@ private fun RegistroTrabajador(viewModel: RegistroViewModel, onVolver: () -> Uni
             // La cámara no analiza el rostro hasta tener la autorización
             if (!consiente) {
                 Text("Marque la autorización para capturar el rostro.")
-            } else if (!permiso) {
-                Text("Se necesita permiso de cámara")
+            } else if (!permiso.concedido) {
+                BotonGrande("Permitir cámara", permiso.pedir)
             } else {
                 if (!captura.completa) {
                     Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f)) {
@@ -237,12 +235,5 @@ private fun RegistroTrabajador(viewModel: RegistroViewModel, onVolver: () -> Uni
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Guardar trabajador") }
         }
-    }
-}
-
-@Composable
-fun BotonVolver(onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
     }
 }

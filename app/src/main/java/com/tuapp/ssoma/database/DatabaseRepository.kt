@@ -12,6 +12,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlin.math.hypot
 
 class DatabaseRepository private constructor(context: Context) {
 
@@ -20,6 +21,7 @@ class DatabaseRepository private constructor(context: Context) {
     private val rondaDao = db.rondaDao()
     private val personaDao = db.personaDao()
     private val trabajadorDao = db.trabajadorDao()
+    private val recorridoDao = db.recorridoDao()
 
     /**
      * Las escrituras que llegan desde el hilo de la cámara se ejecutan una por una y en orden:
@@ -51,18 +53,21 @@ class DatabaseRepository private constructor(context: Context) {
 
     val rondasFinalizadas: Flow<List<RondaEntity>> = rondaDao.observarFinalizadas()
 
-    suspend fun crearRonda(fechaInicio: String, fuente: String): Int =
-        rondaDao.insert(RondaEntity(fechaInicio = fechaInicio, fuente = fuente)).toInt()
+    suspend fun crearRonda(ronda: RondaEntity): Int = rondaDao.insert(ronda).toInt()
 
     /** Cierra la ronda calculando los totales desde la base de datos y la devuelve actualizada. */
     suspend fun finalizarRonda(rondaId: Int, fechaFin: String, duracionSeg: Float): RondaEntity? {
         vaciarCola()
+        val distancia = recorridoDao.getPuntos(rondaId)
+            .zipWithNext { a, b -> hypot(b.x - a.x, b.z - a.z) }
+            .sum()
         rondaDao.finalizar(
             id = rondaId,
             fechaFin = fechaFin,
             duracionSeg = duracionSeg,
             totalInfracciones = infractionDao.countInfraccionesByRonda(rondaId),
-            totalPersonas = personaDao.contar(rondaId)
+            totalPersonas = personaDao.contar(rondaId),
+            distanciaM = distancia
         )
         return rondaDao.getRondaById(rondaId)
     }
@@ -83,6 +88,32 @@ class DatabaseRepository private constructor(context: Context) {
     fun guardarInfraccion(infraccion: InfractionEntity) {
         cola.trySend { infractionDao.insert(infraccion) }
     }
+
+    val incidenciasPendientes: Flow<List<IncidenciaDetalle>> = infractionDao.observarPendientes()
+
+    fun incidencia(id: Int): Flow<IncidenciaDetalle?> = infractionDao.observarDetalle(id)
+
+    fun incidenciasDeRonda(rondaId: Int): Flow<List<IncidenciaDetalle>> =
+        infractionDao.observarDeRonda(rondaId)
+
+    suspend fun cambiarEstado(infraccionId: Int, estado: String) {
+        infractionDao.cambiarEstado(infraccionId, estado)
+        rondaDao.actualizarPorInfraccion(infraccionId)
+    }
+
+    // ---------- Recorrido (odometría) ----------
+
+    suspend fun getRecorrido(rondaId: Int): List<PuntoRecorridoEntity> = recorridoDao.getPuntos(rondaId)
+
+    fun guardarRecorrido(rondaId: Int, puntos: List<PuntoRecorridoEntity>) {
+        cola.trySend { recorridoDao.reemplazar(rondaId, puntos) }
+    }
+
+    val marcadores: Flow<List<MarcadorEntity>> = recorridoDao.observarMarcadores()
+
+    suspend fun guardarMarcador(marcador: MarcadorEntity) = recorridoDao.guardarMarcador(marcador)
+
+    suspend fun eliminarMarcador(id: Int) = recorridoDao.eliminarMarcador(id)
 
     // ---------- Personas (re-identificación) ----------
 

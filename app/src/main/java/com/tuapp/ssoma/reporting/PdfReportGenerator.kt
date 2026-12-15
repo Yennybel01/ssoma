@@ -10,13 +10,17 @@ import android.graphics.pdf.PdfDocument
 import android.text.TextPaint
 import android.text.TextUtils
 import com.tuapp.ssoma.Fechas
+import com.tuapp.ssoma.database.EstadoIncidencia
 import com.tuapp.ssoma.database.InfractionEntity
 import com.tuapp.ssoma.database.PersonaEntity
 import com.tuapp.ssoma.database.RondaEntity
 import com.tuapp.ssoma.detection.ComplianceEvaluator
+import com.tuapp.ssoma.odometry.Encuadre
+import com.tuapp.ssoma.odometry.PuntoMapa
 import java.io.File
 import java.io.IOException
 import java.util.Date
+import java.util.Locale
 
 /** Reporte A4 de una ronda. Agrega páginas según haga falta. */
 class PdfReportGenerator {
@@ -26,6 +30,7 @@ class PdfReportGenerator {
         ronda: RondaEntity,
         infracciones: List<InfractionEntity>,
         personas: List<PersonaEntity>,
+        recorrido: List<PuntoMapa>,
         destino: File
     ) {
         val documento = PdfDocument()
@@ -34,6 +39,7 @@ class PdfReportGenerator {
                 portada(ronda, infracciones, personas)
                 tablaInfracciones(infracciones, personas.associateBy { it.numero })
                 tablaPersonas(personas, infracciones)
+                mapa(recorrido, infracciones)
                 firmas()
                 terminar()
             }
@@ -68,6 +74,11 @@ class PdfReportGenerator {
         private val linea = Paint().apply {
             color = Color.LTGRAY
             strokeWidth = 0.7f
+        }
+        private val camino = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(47, 111, 224)
+            strokeWidth = 2.5f
+            strokeCap = Paint.Cap.ROUND
         }
         private val foto = Paint(Paint.FILTER_BITMAP_FLAG)
 
@@ -127,13 +138,16 @@ class PdfReportGenerator {
                 "Inicio" to ronda.fechaInicio,
                 "Fin" to ronda.fechaFin,
                 "Duración" to Fechas.duracion(ronda.duracionSeg.toInt()),
-                "Fuente" to ronda.fuente,
+                "Lugar" to ronda.lugar.ifEmpty { "-" },
+                "Supervisor" to ronda.supervisor.ifEmpty { "-" },
+                "Recorrido estimado" to String.format(Locale.US, "%.0f m", ronda.distanciaM),
                 "Personas observadas" to "${personas.size}",
                 "Identificadas por rostro" to "${personas.count { it.nombre.isNotEmpty() }}",
                 "Personas con infracción" to "$conInfraccion",
                 "Total de infracciones" to "${infracciones.size}",
                 "Sin casco" to "${infracciones.count { it.tipo == "sin casco" }}",
-                "Sin chaleco" to "${infracciones.count { it.tipo == "sin chaleco" }}"
+                "Sin chaleco" to "${infracciones.count { it.tipo == "sin chaleco" }}",
+                "Pendientes de revisión" to "${infracciones.count { it.estado == EstadoIncidencia.PENDIENTE }}"
             )
             datos.chunked(2).forEach { fila ->
                 fila.forEachIndexed { i, (nombre, valor) ->
@@ -163,7 +177,7 @@ class PdfReportGenerator {
             }
             val columnas = listOf(
                 "Evidencia" to 44f, "Persona" to 110f, "Infracción" to 270f,
-                "Criterio" to 350f, "Hora" to 490f
+                "Ubicación y criterio" to 350f, "Hora" to 490f
             )
             encabezado(columnas)
             val alto = 74f
@@ -181,8 +195,13 @@ class PdfReportGenerator {
                     escribir("No identificada", 110f, medio + 10f, pie, 152f)
                 }
                 escribir(inf.tipo.replaceFirstChar { it.uppercase() }, 270f, medio + 3f, normal, 75f)
-                escribir(describirRegla(inf.regla), 350f, medio + 3f, normal, 135f)
-                canvas.drawText(inf.hora, 490f, medio + 3f, normal)
+                escribir(inf.ubicacion.ifEmpty { "Sin ubicación" }, 350f, medio - 3f, normal, 135f)
+                escribir(describirRegla(inf.regla), 350f, medio + 10f, pie, 135f)
+                canvas.drawText(inf.hora, 490f, medio - 3f, normal)
+                canvas.drawText(
+                    if (inf.estado == EstadoIncidencia.REVISADA) "Revisada" else "Pendiente",
+                    490f, medio + 10f, pie
+                )
                 y += alto
                 canvas.drawLine(MARGEN, y, DERECHA, y, linea)
             }
@@ -230,6 +249,51 @@ class PdfReportGenerator {
             y += 24f
         }
 
+        fun mapa(recorrido: List<PuntoMapa>, infracciones: List<InfractionEntity>) {
+            if (recorrido.size < 2) return
+            val ancho = DERECHA - MARGEN
+            val alto = 260f
+            asegurar(alto + 50f)
+            canvas.drawText("Recorrido estimado", MARGEN, y + 10f, seccion)
+            y += 20f
+            val e = Encuadre(recorrido, ancho, alto, 24f)
+
+            canvas.save()
+            canvas.translate(MARGEN, y)
+            canvas.clipRect(0f, 0f, ancho, alto)
+            val metros = e.pasoCuadricula(30f)
+            val paso = metros * e.escala
+            var g = 0f
+            while (g <= ancho) {
+                canvas.drawLine(g, 0f, g, alto, linea)
+                g += paso
+            }
+            g = alto
+            while (g >= 0f) {
+                canvas.drawLine(0f, g, ancho, g, linea)
+                g -= paso
+            }
+            for ((a, b) in recorrido.zipWithNext()) {
+                canvas.drawLine(e.x(a), e.y(a), e.x(b), e.y(b), camino)
+            }
+            marca(e, recorrido.first(), VERDE)
+            marca(e, recorrido.last(), AZUL)
+            infracciones.mapNotNull { recorrido.getOrNull(it.punto) }.forEach { marca(e, it, ROJO) }
+            canvas.restore()
+
+            y += alto + 14f
+            canvas.drawText(
+                "Verde: inicio. Azul: fin. Rojo: infracción. Cada cuadro mide $metros m. Posiciones aproximadas.",
+                MARGEN, y, pie
+            )
+            y += 20f
+        }
+
+        private fun marca(e: Encuadre, p: PuntoMapa, colorMarca: Int) {
+            val pintura = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colorMarca }
+            canvas.drawCircle(e.x(p), e.y(p), 5f, pintura)
+        }
+
         fun firmas() {
             asegurar(90f)
             y += 55f
@@ -252,6 +316,8 @@ class PdfReportGenerator {
         const val ALTO = 842
         const val MARGEN = 40f
         const val DERECHA = ANCHO - MARGEN
-        val AZUL = Color.rgb(21, 67, 112)
+        val AZUL = Color.rgb(27, 58, 107)
+        val VERDE = Color.rgb(22, 138, 58)
+        val ROJO = Color.rgb(200, 30, 38)
     }
 }
