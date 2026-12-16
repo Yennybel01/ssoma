@@ -104,7 +104,7 @@ class PdfReportGenerator {
         }
 
         private fun cerrarPagina() {
-            canvas.drawText("SSOMA - generado el $generado", MARGEN, ALTO - 24f, pie)
+            canvas.drawText("Vision Ssoma - generado el $generado", MARGEN, ALTO - 24f, pie)
             val num = "Página $numeroPagina"
             canvas.drawText(num, DERECHA - pie.measureText(num), ALTO - 24f, pie)
             documento.finishPage(pagina)

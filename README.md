@@ -1,4 +1,4 @@
-# SSOMA
+# Vision Ssoma
 
 App Android que detecta con la cámara si los trabajadores usan casco y chaleco, registra las
 infracciones por ronda y genera un reporte PDF.
