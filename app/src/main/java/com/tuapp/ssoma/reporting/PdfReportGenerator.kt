@@ -14,6 +14,7 @@ import com.tuapp.ssoma.database.EstadoIncidencia
 import com.tuapp.ssoma.database.InfractionEntity
 import com.tuapp.ssoma.database.PersonaEntity
 import com.tuapp.ssoma.database.RondaEntity
+import com.tuapp.ssoma.database.esVideo
 import com.tuapp.ssoma.detection.ComplianceEvaluator
 import com.tuapp.ssoma.odometry.Encuadre
 import com.tuapp.ssoma.odometry.PuntoMapa
@@ -137,10 +138,12 @@ class PdfReportGenerator {
             val datos = listOf(
                 "Inicio" to ronda.fechaInicio,
                 "Fin" to ronda.fechaFin,
-                "Duración" to Fechas.duracion(ronda.duracionSeg.toInt()),
+                "Fuente" to ronda.fuente.ifEmpty { "-" },
+                (if (ronda.esVideo) "Video analizado" else "Duración") to Fechas.duracion(ronda.duracionSeg.toInt()),
                 "Lugar" to ronda.lugar.ifEmpty { "-" },
                 "Supervisor" to ronda.supervisor.ifEmpty { "-" },
-                "Recorrido estimado" to String.format(Locale.US, "%.0f m", ronda.distanciaM),
+                "Recorrido estimado" to
+                    if (ronda.esVideo) "-" else String.format(Locale.US, "%.0f m", ronda.distanciaM),
                 "Personas observadas" to "${personas.size}",
                 "Identificadas por rostro" to "${personas.count { it.nombre.isNotEmpty() }}",
                 "Personas con infracción" to "$conInfraccion",

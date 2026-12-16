@@ -56,9 +56,11 @@ class ReportManager(context: Context) {
      */
     suspend fun recuperarRondasAbiertas() {
         for (ronda in repository.getRondasAbiertas()) {
+            val personas = repository.getPersonasDeRonda(ronda.id)
+            // En los videos primeraVez es la posición en el video, no una fecha
             val fin = listOfNotNull(
                 repository.ultimaInfraccion(ronda.id),
-                repository.getPersonasDeRonda(ronda.id).maxOfOrNull { it.primeraVez }
+                personas.map { it.primeraVez }.filter { Fechas.leer(it) != null }.maxOrNull()
             ).maxOrNull()
             val inicio = Fechas.leer(ronda.fechaInicio)
             val fechaFin = fin?.let { Fechas.leer(it) }
@@ -72,7 +74,7 @@ class ReportManager(context: Context) {
                 fin ?: ronda.fechaInicio.ifEmpty { Fechas.fechaHora(Date()) },
                 duracion
             )
-            if (fin != null) generar(ronda.id)
+            if (fin != null || personas.isNotEmpty()) generar(ronda.id)
         }
     }
 

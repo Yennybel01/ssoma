@@ -179,7 +179,7 @@ private fun TextoDistintivo(texto: String) {
 }
 
 @Composable
-private fun AvisoInfraccion(titulo: String, persona: String) {
+internal fun AvisoInfraccion(titulo: String, persona: String) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -199,7 +199,7 @@ private fun AvisoInfraccion(titulo: String, persona: String) {
 }
 
 @Composable
-private fun CajasPersonas(viewModel: DetectionViewModel) {
+internal fun CajasPersonas(viewModel: DetectionViewModel) {
     val personas by viewModel.persons.collectAsState()
     val frameSize by viewModel.frameSize.collectAsState()
 

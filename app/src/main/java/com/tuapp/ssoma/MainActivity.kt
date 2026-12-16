@@ -1,5 +1,6 @@
 package com.tuapp.ssoma
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -51,6 +52,7 @@ import com.tuapp.ssoma.ui.PerfilScreen
 import com.tuapp.ssoma.ui.ReportesScreen
 import com.tuapp.ssoma.ui.RondaScreen
 import com.tuapp.ssoma.ui.TrabajadoresScreen
+import com.tuapp.ssoma.ui.VideoScreen
 import com.tuapp.ssoma.ui.theme.Azul
 import com.tuapp.ssoma.ui.theme.SsomaTheme
 
@@ -94,11 +96,16 @@ private fun SsomaApp() {
         factory = viewModelFactory { initializer { DetectionViewModel(appContext) } }
     )
     val rondaId by viewModel.rondaId.collectAsState()
+    val video by viewModel.video.collectAsState()
 
     var seccion by remember { mutableStateOf(Seccion.INICIO) }
     var verRonda by remember { mutableStateOf(false) }
+    var verVideo by remember { mutableStateOf(false) }
     var pila by remember { mutableStateOf(emptyList<Destino>()) }
     var confirmarFin by remember { mutableStateOf(false) }
+
+    // Al terminar el video deja de existir y se vuelve solo a las secciones
+    val videoVisible = video?.takeIf { verVideo }
 
     val abrir: (Destino) -> Unit = { pila = pila + it }
     val volver: () -> Unit = {
@@ -106,18 +113,20 @@ private fun SsomaApp() {
             pila = pila.dropLast(1)
         } else if (verRonda) {
             verRonda = false
+        } else if (videoVisible != null) {
+            verVideo = false
         } else {
             seccion = Seccion.INICIO
         }
     }
     BackHandler(
-        enabled = pila.isNotEmpty() || verRonda || seccion != Seccion.INICIO,
+        enabled = pila.isNotEmpty() || verRonda || videoVisible != null || seccion != Seccion.INICIO,
         onBack = volver
     )
 
     Box(Modifier.fillMaxSize()) {
         // La ronda sigue montada debajo de las demás pantallas: así la cámara no se detiene
-        if (verRonda || rondaId != null) {
+        if (verRonda || (rondaId != null && video == null)) {
             val tapada = !verRonda || pila.isNotEmpty()
             Box(if (tapada) Modifier.clearAndSetSemantics { } else Modifier) {
                 RondaScreen(
@@ -130,14 +139,32 @@ private fun SsomaApp() {
             }
         }
 
-        if (!verRonda) {
+        if (videoVisible != null) {
+            Box(if (pila.isNotEmpty()) Modifier.clearAndSetSemantics { } else Modifier) {
+                VideoScreen(
+                    viewModel = viewModel,
+                    video = videoVisible,
+                    onVolver = volver,
+                    onIncidencia = { abrir(Destino.Incidencia(it)) },
+                    onFinalizar = { confirmarFin = true }
+                )
+            }
+        } else if (!verRonda) {
             Secciones(
                 viewModel = viewModel,
                 seccion = seccion,
                 onSeccion = { seccion = it },
                 onRonda = {
-                    viewModel.iniciarRonda()
-                    verRonda = true
+                    if (video != null) {
+                        verVideo = true
+                    } else {
+                        viewModel.iniciarRonda()
+                        verRonda = true
+                    }
+                },
+                onVideo = {
+                    viewModel.analizarVideo(it)
+                    verVideo = true
                 },
                 onFinalizar = { confirmarFin = true },
                 abrir = abrir
@@ -180,6 +207,7 @@ private fun SsomaApp() {
                     viewModel.finalizarRonda()
                     pila = emptyList()
                     verRonda = false
+                    verVideo = false
                     seccion = Seccion.INICIO
                 }) { Text("Finalizar") }
             },
@@ -197,6 +225,7 @@ private fun Secciones(
     seccion: Seccion,
     onSeccion: (Seccion) -> Unit,
     onRonda: () -> Unit,
+    onVideo: (Uri) -> Unit,
     onFinalizar: () -> Unit,
     abrir: (Destino) -> Unit
 ) {
@@ -225,6 +254,7 @@ private fun Secciones(
                 Seccion.INICIO -> InicioScreen(
                     viewModel = viewModel,
                     onRonda = onRonda,
+                    onVideo = onVideo,
                     onUltimaRonda = { abrir(Destino.Mapa(it)) },
                     onIncidencias = { abrir(Destino.Incidencias) },
                     onAjustes = { abrir(Destino.Ajustes) }

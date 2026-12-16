@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tuapp.ssoma.Fechas
 import com.tuapp.ssoma.database.RondaEntity
+import com.tuapp.ssoma.database.esVideo
 import com.tuapp.ssoma.detection.DetectionViewModel
 import com.tuapp.ssoma.reporting.ReportManager
 import com.tuapp.ssoma.ui.theme.Marino
@@ -75,7 +76,7 @@ private fun TarjetaRonda(
 ) {
     Tarjeta(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Ronda ${ronda.id}", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(if (ronda.esVideo) "Ronda ${ronda.id} · video" else "Ronda ${ronda.id}", fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text(
                 listOf(
                     Fechas.fechaCorta(ronda.fechaInicio), Fechas.horaCorta(ronda.fechaInicio), ronda.lugar
@@ -94,8 +95,10 @@ private fun TarjetaRonda(
             Text("${ronda.totalPersonas} personas · ${Fechas.duracion(ronda.duracionSeg.toInt())}")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = onAbrir, modifier = Modifier.weight(1f)) { Text("Ver PDF") }
-                IconButton(onClick = onMapa) {
-                    Icon(Icons.Default.LocationOn, "Ver el mapa de la ronda ${ronda.id}", tint = Marino)
+                if (!ronda.esVideo) {
+                    IconButton(onClick = onMapa) {
+                        Icon(Icons.Default.LocationOn, "Ver el mapa de la ronda ${ronda.id}", tint = Marino)
+                    }
                 }
                 IconButton(onClick = onCompartir) {
                     Icon(Icons.Default.Share, "Compartir el PDF de la ronda ${ronda.id}", tint = Marino)

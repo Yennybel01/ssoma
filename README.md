@@ -11,6 +11,12 @@ infracciones por ronda y genera un reporte PDF.
    incidencia se confirma o se descarta; las descartadas no salen en el PDF.
 4. **Finalizar ronda**: el PDF se genera solo y queda en **Reportes**.
 
+### Analizar un video guardado
+
+**Analizar un video** (Inicio) abre la galería. El video se revisa a 5 fotogramas por segundo con los
+mismos modelos y reglas que la cámara, y al terminar se genera su PDF. Cada infracción indica el
+minuto del video en que ocurrió. **Terminar ahora** cierra el análisis con lo revisado hasta ese momento.
+
 ### Marcadores ArUco (opcional, mejora el mapa)
 
 En **Perfil > Marcadores de ubicación** (o el engranaje de Inicio) se nombra cada lugar y se crean las
@@ -49,6 +55,7 @@ Los umbrales están en los constructores de `IdentityManager` y `ComplianceEvalu
   se camine cerca de 1 m/s, y estar quieto mientras otros se mueven puede sumar recorrido falso.
 - La odometría se validó solo con una simulación (0.1 a 0.4 m de error medio en 23 m); falta medirla
   con un celular en un recorrido real.
+- Los videos guardados no tienen mapa: faltan los datos de la cámara y la inclinación con que se grabaron.
 - Un reporte puede contener errores de detección: revisar la evidencia antes de sancionar.
 
 ## Datos personales

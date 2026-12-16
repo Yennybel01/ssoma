@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.tuapp.ssoma.Fechas
 import com.tuapp.ssoma.R
 import com.tuapp.ssoma.database.IncidenciaDetalle
+import com.tuapp.ssoma.database.esVideo
 import com.tuapp.ssoma.detection.DetectionViewModel
 import com.tuapp.ssoma.odometry.Encuadre
 import com.tuapp.ssoma.odometry.PuntoMapa
@@ -75,6 +76,7 @@ fun MapaScreen(
 ) {
     val activa by viewModel.rondaId.collectAsState()
     val rondas by viewModel.rondas.collectAsState()
+    val video by viewModel.video.collectAsState()
     val mostrada = rondaId ?: activa ?: rondas.firstOrNull()?.id
 
     Column(Modifier.fillMaxSize()) {
@@ -82,7 +84,9 @@ fun MapaScreen(
         if (mostrada == null) {
             MensajeVacio("Aquí verá el camino recorrido y dónde ocurrió cada incidencia. Inicie una ronda para empezar.")
         } else {
-            ContenidoMapa(viewModel, mostrada, mostrada == activa, onIncidencia, onFinalizar)
+            val enCurso = mostrada == activa
+            val esVideo = if (enCurso) video != null else rondas.any { it.id == mostrada && it.esVideo }
+            ContenidoMapa(viewModel, mostrada, enCurso, esVideo, onIncidencia, onFinalizar)
         }
     }
 }
@@ -92,6 +96,7 @@ private fun ContenidoMapa(
     viewModel: DetectionViewModel,
     mostrada: Int,
     enCurso: Boolean,
+    esVideo: Boolean,
     onIncidencia: (Int) -> Unit,
     onFinalizar: () -> Unit
 ) {
@@ -120,11 +125,17 @@ private fun ContenidoMapa(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Tarjeta(Modifier.fillMaxWidth()) {
-            Plano(ruta, incidencias, elegida, carteles, enCurso) { elegidaId = it }
+        if (!esVideo) {
+            Tarjeta(Modifier.fillMaxWidth()) {
+                Plano(ruta, incidencias, elegida, carteles, enCurso) { elegidaId = it }
+            }
         }
         Text(
-            "Ronda $mostrada · ${distancia(ruta)} m recorridos · ${incidencias.size} incidencias",
+            if (esVideo) {
+                "Ronda $mostrada · ${incidencias.size} incidencias en el video"
+            } else {
+                "Ronda $mostrada · ${distancia(ruta)} m recorridos · ${incidencias.size} incidencias"
+            },
             fontWeight = FontWeight.Bold
         )
 
@@ -156,7 +167,11 @@ private fun ContenidoMapa(
             )
         }
         Text(
-            "Posiciones aproximadas, calculadas con la cámara. Los marcadores ArUco las corrigen.",
+            if (esVideo) {
+                "Los videos guardados no tienen mapa: el recorrido solo se calcula con la cámara en vivo."
+            } else {
+                "Posiciones aproximadas, calculadas con la cámara. Los marcadores ArUco las corrigen."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = TintaSuave
         )

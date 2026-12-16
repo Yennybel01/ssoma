@@ -7,6 +7,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
@@ -14,9 +15,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tuapp.ssoma.Fechas
 import com.tuapp.ssoma.Preferencias
+import com.tuapp.ssoma.camera.VideoReader
 import com.tuapp.ssoma.camera.aGris
 import com.tuapp.ssoma.camera.focalRelativa
 import com.tuapp.ssoma.database.DatabaseRepository
+import com.tuapp.ssoma.database.FUENTE_VIDEO
 import com.tuapp.ssoma.database.IncidenciaDetalle
 import com.tuapp.ssoma.database.InfractionEntity
 import com.tuapp.ssoma.database.MarcadorEntity
@@ -44,6 +47,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.opencv.android.OpenCVLoader
@@ -53,6 +57,11 @@ import java.io.IOException
 import java.util.Date
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+/** Video guardado que se está analizando, con el último fotograma procesado. */
+data class EstadoVideo(val fotograma: Bitmap, val posicionMs: Long, val duracionMs: Long) {
+    val avance: Float get() = (posicionMs.toFloat() / duracionMs).coerceIn(0f, 1f)
+}
 
 class DetectionViewModel(context: Context) : ViewModel() {
 
@@ -64,6 +73,10 @@ class DetectionViewModel(context: Context) : ViewModel() {
     /** Ronda en curso; null si no hay ninguna. */
     private val _rondaId = MutableStateFlow<Int?>(null)
     val rondaId: StateFlow<Int?> = _rondaId.asStateFlow()
+
+    /** Distinto de null solo si la ronda en curso analiza un video y no la cámara. */
+    private val _video = MutableStateFlow<EstadoVideo?>(null)
+    val video: StateFlow<EstadoVideo?> = _video.asStateFlow()
 
     /** Se está iniciando o cerrando una ronda. */
     private val _ocupado = MutableStateFlow(false)
@@ -170,7 +183,10 @@ class DetectionViewModel(context: Context) : ViewModel() {
     fun processFrame(bitmap: Bitmap) {
         try {
             val todas = detector.detect(bitmap)
-            synchronized(lock) { analizar(bitmap, todas) }
+            synchronized(lock) {
+                // Un último fotograma de la cámara puede llegar cuando ya empezó un video
+                if (_video.value == null) analizar(bitmap, todas)
+            }
             medirFps()
         } catch (e: OrtException) {
             Log.e(TAG, "Error al ejecutar los modelos", e)
@@ -192,7 +208,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
     /** Se llama con cada imagen, en el hilo de la cámara: actualiza el recorrido. */
     fun procesarImagen(imagen: ImageProxy) {
         val ronda = _rondaId.value
-        if (ronda == null) {
+        if (ronda == null || _video.value != null) {
             odometria = null
             rondaOdometria = null
             return
@@ -249,7 +265,8 @@ class DetectionViewModel(context: Context) : ViewModel() {
     fun nombreMarcador(id: Int): String =
         marcadores.value.firstOrNull { it.id == id }?.nombre ?: "Marcador $id"
 
-    private fun analizar(bitmap: Bitmap, todas: List<Detection>) {
+    /** [videoMs]: posición en el video; null si la imagen es de la cámara. */
+    private fun analizar(bitmap: Bitmap, todas: List<Detection>, videoMs: Long? = null) {
         val (personas, epp) = todas.partition { it.label == "Person" }
         val visibles = tracker.update(personas)
         val vivos = tracker.idsVivos
@@ -258,7 +275,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
             visibles, vivos, FrameExtractor(bitmap, visibles, { reId }, { rostros })
         )
         val ronda = _rondaId.value
-        eventos.forEach { aplicar(it, ronda) }
+        eventos.forEach { aplicar(it, ronda, videoMs) }
 
         evaluador.conservarTracks(vivos)
         val (evaluadas, nuevas) = evaluador.evaluate(identificadas, epp, bitmap.height)
@@ -267,17 +284,17 @@ class DetectionViewModel(context: Context) : ViewModel() {
         _persons.value = evaluadas
 
         // Sin ronda activa solo se muestra la detección; no se registra nada
-        if (ronda != null) nuevas.forEach { registrarInfraccion(it, bitmap, ronda) }
+        if (ronda != null) nuevas.forEach { registrarInfraccion(it, bitmap, ronda, videoMs) }
     }
 
-    private fun aplicar(evento: EventoIdentidad, ronda: Int?) {
+    private fun aplicar(evento: EventoIdentidad, ronda: Int?, videoMs: Long?) {
         when (evento) {
             is EventoIdentidad.NuevaPersona -> if (ronda != null) {
                 repository.guardarPersona(
                     PersonaEntity(
                         rondaId = ronda,
                         numero = evento.numero,
-                        primeraVez = Fechas.fechaHora(Date())
+                        primeraVez = if (videoMs != null) "$FUENTE_VIDEO ${enVideo(videoMs)}" else Fechas.fechaHora(Date())
                     )
                 )
             }
@@ -302,7 +319,8 @@ class DetectionViewModel(context: Context) : ViewModel() {
     private fun registrarInfraccion(
         infraccion: ComplianceEvaluator.NewInfraction,
         frame: Bitmap,
-        ronda: Int
+        ronda: Int,
+        videoMs: Long?
     ) {
         val camino = _recorrido.value
         val ahora = Date()
@@ -312,7 +330,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
                 tipo = infraccion.type,
                 regla = infraccion.rule,
                 fechaHora = Fechas.fechaHora(ahora),
-                hora = Fechas.hora(ahora),
+                hora = if (videoMs != null) enVideo(videoMs) else Fechas.hora(ahora),
                 rondaId = ronda,
                 bboxLeft = infraccion.bbox.left,
                 bboxTop = infraccion.bbox.top,
@@ -320,11 +338,13 @@ class DetectionViewModel(context: Context) : ViewModel() {
                 bboxBottom = infraccion.bbox.bottom,
                 personaId = infraccion.personaId,
                 evidencia = guardarEvidencia(frame, infraccion, ronda, ahora),
-                ubicacion = ubicacion(camino),
-                punto = camino.ruta.size - 1
+                ubicacion = if (videoMs != null) "Video, ${enVideo(videoMs)}" else ubicacion(camino),
+                punto = if (videoMs != null) -1 else camino.ruta.size - 1
             )
         )
     }
+
+    private fun enVideo(ms: Long): String = Fechas.duracion((ms / 1000).toInt())
 
     /** Guarda el recorte de la persona y devuelve su ruta, o "" si no se pudo. */
     private fun guardarEvidencia(
@@ -361,33 +381,106 @@ class DetectionViewModel(context: Context) : ViewModel() {
 
     // ---------- Rondas ----------
 
-    fun iniciarRonda(fuente: String = "Cámara") {
+    fun iniciarRonda() {
         if (_rondaId.value != null || _ocupado.value) return
         _ocupado.value = true
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                val ahora = Date()
-                val id = repository.crearRonda(
-                    RondaEntity(
-                        fechaInicio = Fechas.fechaHora(ahora),
-                        fuente = fuente,
-                        lugar = preferencias.datos.value.lugar,
-                        supervisor = preferencias.datos.value.supervisor
-                    )
-                )
-                synchronized(lock) {
-                    // Cada ronda empieza sin personas ni historial de la anterior
-                    tracker.reset()
-                    identidades.reset()
-                    evaluador.reset()
-                    _recorrido.value = EstadoRecorrido()
-                    guardadoRecorrido = 0L
-                    inicioRonda = ahora.time
-                    _rondaId.value = id
-                }
+                abrirRonda("Cámara", null)
             } finally {
                 _ocupado.value = false
             }
+        }
+    }
+
+    private suspend fun abrirRonda(fuente: String, video: EstadoVideo?): Int {
+        val ahora = Date()
+        val id = repository.crearRonda(
+            RondaEntity(
+                fechaInicio = Fechas.fechaHora(ahora),
+                fuente = fuente,
+                lugar = preferencias.datos.value.lugar,
+                supervisor = preferencias.datos.value.supervisor
+            )
+        )
+        synchronized(lock) {
+            // Cada ronda empieza sin personas ni historial de la anterior
+            tracker.reset()
+            identidades.reset()
+            evaluador.reset()
+            _persons.value = emptyList()
+            _recorrido.value = EstadoRecorrido()
+            guardadoRecorrido = 0L
+            inicioRonda = ahora.time
+            // Antes que rondaId: con una ronda y sin video la interfaz abre la cámara
+            _video.value = video
+            _rondaId.value = id
+        }
+        return id
+    }
+
+    /** Analiza un video guardado como una ronda más: al terminar genera su PDF. */
+    fun analizarVideo(uri: Uri) {
+        if (_rondaId.value != null || _ocupado.value) return
+        _ocupado.value = true
+        viewModelScope.launch(Dispatchers.Default) {
+            val lector = VideoReader.abrir(appContext, uri)
+            if (lector == null) {
+                _mensaje.value = VIDEO_ILEGIBLE
+                _ocupado.value = false
+                return@launch
+            }
+            try {
+                val ronda = try {
+                    val primero = lector.fotograma(0)
+                    if (primero == null) {
+                        _mensaje.value = VIDEO_ILEGIBLE
+                        return@launch
+                    }
+                    abrirRonda(
+                        "$FUENTE_VIDEO: ${lector.nombre}", EstadoVideo(primero, 0, lector.duracionMs)
+                    )
+                } finally {
+                    _ocupado.value = false
+                }
+                recorrerVideo(lector, ronda) { isActive }
+                // En el hilo principal, igual que el botón: así no se cierra dos veces
+                withContext(Dispatchers.Main) {
+                    if (_rondaId.value == ronda) finalizarRonda()
+                }
+            } finally {
+                lector.cerrar()
+            }
+        }
+    }
+
+    /** Termina al final del video, si se cierra la ronda o si falla un modelo. */
+    private fun recorrerVideo(lector: VideoReader, ronda: Int, activo: () -> Boolean) {
+        try {
+            var ms = 0L
+            while (ms < lector.duracionMs) {
+                if (!activo() || _rondaId.value != ronda) return
+                val fotograma = lector.fotograma(ms)
+                if (fotograma != null) {
+                    val todas = detector.detect(fotograma)
+                    synchronized(lock) {
+                        // La ronda pudo cerrarse mientras se ejecutaba el detector
+                        if (_rondaId.value != ronda) return
+                        analizar(fotograma, todas, ms)
+                        _video.value = EstadoVideo(fotograma, ms, lector.duracionMs)
+                    }
+                }
+                ms += PASO_VIDEO_MS
+            }
+            synchronized(lock) {
+                if (_rondaId.value == ronda) {
+                    _video.value = _video.value?.copy(posicionMs = lector.duracionMs)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error al analizar el video", e)
+            _mensaje.value = "El análisis del video se detuvo: ${e.message}. " +
+                "El reporte solo incluye la parte analizada."
         }
     }
 
@@ -398,15 +491,18 @@ class DetectionViewModel(context: Context) : ViewModel() {
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val ahora = Date()
-                val id = synchronized(lock) {
-                    _rondaId.value?.also {
-                        guardarRecorrido(it, _recorrido.value)
-                        _rondaId.value = null
-                    }
-                } ?: return@launch
+                val (id, video) = synchronized(lock) {
+                    val abierta = _rondaId.value ?: return@launch
+                    val analizado = _video.value
+                    if (analizado == null) guardarRecorrido(abierta, _recorrido.value)
+                    // En este orden: con una ronda y sin video la interfaz abre la cámara
+                    _rondaId.value = null
+                    _video.value = null
+                    abierta to analizado
+                }
                 _fps.value = 0
                 repository.finalizarRonda(
-                    id, Fechas.fechaHora(ahora), (ahora.time - inicioRonda) / 1000f
+                    id, Fechas.fechaHora(ahora), (video?.posicionMs ?: (ahora.time - inicioRonda)) / 1000f
                 )
                 val pdf = reportes.generar(id)
                 if (pdf != null) {
@@ -478,5 +574,9 @@ class DetectionViewModel(context: Context) : ViewModel() {
 
     private companion object {
         const val TAG = "DetectionViewModel"
+
+        /** Cinco fotogramas por segundo: analizarlos todos tardaría mucho más. */
+        const val PASO_VIDEO_MS = 200L
+        const val VIDEO_ILEGIBLE = "No se pudo leer el video. Pruebe con otro archivo MP4."
     }
 }

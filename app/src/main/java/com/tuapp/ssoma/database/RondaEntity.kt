@@ -4,6 +4,12 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
+/** Comienzo de [RondaEntity.fuente] cuando se analizó un video guardado. */
+const val FUENTE_VIDEO = "Video"
+
+/** El video no tiene recorrido: no se conocen la cámara ni la inclinación con que se grabó. */
+val RondaEntity.esVideo: Boolean get() = fuente.startsWith(FUENTE_VIDEO)
+
 @Entity(tableName = "rondas")
 data class RondaEntity(
     @PrimaryKey(autoGenerate = true)

@@ -1,5 +1,9 @@
 package com.tuapp.ssoma.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +60,7 @@ import java.util.Calendar
 fun InicioScreen(
     viewModel: DetectionViewModel,
     onRonda: () -> Unit,
+    onVideo: (Uri) -> Unit,
     onUltimaRonda: (Int) -> Unit,
     onIncidencias: () -> Unit,
     onAjustes: () -> Unit
@@ -66,7 +71,11 @@ fun InicioScreen(
     val pendientes by viewModel.pendientes.collectAsState()
     val datos by viewModel.datos.collectAsState()
     val camara = rememberPermisoCamara()
+    val video by viewModel.video.collectAsState()
     val ultima = rondas.firstOrNull()
+    val elegirVideo = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) onVideo(uri) }
 
     Column(
         Modifier
@@ -91,14 +100,27 @@ fun InicioScreen(
             BotonGrande(
                 texto = when {
                     ocupado -> "Espere un momento…"
+                    video != null -> "Ver análisis del video"
                     rondaId != null -> "Continuar ronda"
                     else -> "Iniciar ronda"
                 },
-                onClick = { if (camara.concedido) onRonda() else camara.pedir() },
+                onClick = { if (camara.concedido || video != null) onRonda() else camara.pedir() },
                 color = Naranja,
                 habilitado = !ocupado,
                 icono = { Icon(Icons.Default.PlayArrow, null, Modifier.size(34.dp)) }
             )
+            if (rondaId == null) {
+                BotonGrande(
+                    texto = "Analizar un video",
+                    onClick = {
+                        elegirVideo.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    habilitado = !ocupado,
+                    icono = { IconoRecurso(R.drawable.ic_camara, null, Color.White) }
+                )
+            }
 
             Row(
                 Modifier.height(IntrinsicSize.Min),
