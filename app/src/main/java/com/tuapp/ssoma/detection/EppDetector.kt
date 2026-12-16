@@ -1,10 +1,14 @@
-﻿package com.tuapp.ssoma.detection
+package com.tuapp.ssoma.detection
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import java.nio.FloatBuffer
 
 class EppDetector private constructor(
@@ -21,7 +25,11 @@ class EppDetector private constructor(
             SMALL_640("models/ppe_yolo11s_v2_640.onnx", 640)
         }
 
-        private val DEFAULT_LABELS = listOf("Person", "helmet", "vest", "no_helmet", "no_vest")
+        // Mismo orden que los metadatos "names" del ONNX. No reordenar: cambia el significado.
+        private val DEFAULT_LABELS = listOf("Person", "helmet", "no_helmet", "vest", "no_vest")
+
+        // Las personas con confianza baja las aprovecha el tracker para no perder a quien se tapa
+        private const val PERSON_THRESHOLD = 0.15f
 
         @Volatile private var instance: EppDetector? = null
 
@@ -68,11 +76,23 @@ class EppDetector private constructor(
         val srcW = bitmap.width
         val srcH = bitmap.height
 
-        val resized = Bitmap.createScaledBitmap(bitmap, inputSize, inputSize, true)
+        // Letterbox: conserva la proporción y rellena con gris, igual que en el entrenamiento
+        val scale = minOf(inputSize.toFloat() / srcW, inputSize.toFloat() / srcH)
+        val padX = (inputSize - srcW * scale) / 2f
+        val padY = (inputSize - srcH * scale) / 2f
+        val resized = Bitmap.createBitmap(inputSize, inputSize, Bitmap.Config.ARGB_8888)
+        Canvas(resized).apply {
+            drawColor(Color.rgb(114, 114, 114))
+            drawBitmap(
+                bitmap, null,
+                RectF(padX, padY, padX + srcW * scale, padY + srcH * scale),
+                Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+        }
         val plane = inputSize * inputSize
         val pixels = IntArray(plane)
         resized.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
-        if (resized !== bitmap) resized.recycle()
+        resized.recycle()
 
         // NCHW: planos R, G, B
         val floats = FloatArray(3 * plane)
@@ -92,7 +112,7 @@ class EppDetector private constructor(
                 val fb = out.floatBuffer
                 val data = FloatArray(fb.remaining())
                 fb.get(data)
-                return parseDetections(data, srcW, srcH)
+                return parseDetections(data, srcW, srcH, scale, padX, padY)
             }
         }
     }
@@ -102,12 +122,17 @@ class EppDetector private constructor(
      * El valor del canal c para el ancla i está en data[c * N + i].
      * Las cajas (cx, cy, w, h) vienen en píxeles del input.
      */
-    private fun parseDetections(data: FloatArray, srcW: Int, srcH: Int): List<Detection> {
+    private fun parseDetections(
+        data: FloatArray,
+        srcW: Int,
+        srcH: Int,
+        scale: Float,
+        padX: Float,
+        padY: Float
+    ): List<Detection> {
         val numClasses = labels.size
         val channels = 4 + numClasses
         val n = data.size / channels
-        val scaleX = srcW.toFloat() / inputSize
-        val scaleY = srcH.toFloat() / inputSize
 
         val candidates = mutableListOf<Detection>()
         for (i in 0 until n) {
@@ -120,7 +145,8 @@ class EppDetector private constructor(
                     bestClass = c
                 }
             }
-            if (bestConf < confidenceThreshold) continue
+            val umbral = if (labels[bestClass] == "Person") PERSON_THRESHOLD else confidenceThreshold
+            if (bestConf < umbral) continue
 
             val cx = data[i]
             val cy = data[n + i]
@@ -132,10 +158,10 @@ class EppDetector private constructor(
                     label = labels[bestClass],
                     confidence = bestConf,
                     boundingBox = BoundingBox(
-                        left = ((cx - w / 2) * scaleX).coerceIn(0f, srcW.toFloat()),
-                        top = ((cy - h / 2) * scaleY).coerceIn(0f, srcH.toFloat()),
-                        right = ((cx + w / 2) * scaleX).coerceIn(0f, srcW.toFloat()),
-                        bottom = ((cy + h / 2) * scaleY).coerceIn(0f, srcH.toFloat())
+                        left = ((cx - w / 2 - padX) / scale).coerceIn(0f, srcW.toFloat()),
+                        top = ((cy - h / 2 - padY) / scale).coerceIn(0f, srcH.toFloat()),
+                        right = ((cx + w / 2 - padX) / scale).coerceIn(0f, srcW.toFloat()),
+                        bottom = ((cy + h / 2 - padY) / scale).coerceIn(0f, srcH.toFloat())
                     )
                 )
             )
