@@ -54,6 +54,8 @@ fun ReportesScreen(viewModel: DetectionViewModel, onMapa: (Int) -> Unit) {
                 items(rondas, key = { it.id }) { ronda ->
                     TarjetaRonda(
                         ronda = ronda,
+                        // En un video recién terminado el archivo puede tardar un momento más
+                        conVideo = ronda.esVideo || viewModel.tieneVideo(ronda.id),
                         onAbrir = {
                             viewModel.conReporte(ronda.id) { ReportManager.abrir(context, it) }
                         },
@@ -77,6 +79,7 @@ fun ReportesScreen(viewModel: DetectionViewModel, onMapa: (Int) -> Unit) {
 @Composable
 private fun TarjetaRonda(
     ronda: RondaEntity,
+    conVideo: Boolean,
     onAbrir: () -> Unit,
     onCompartir: () -> Unit,
     onMapa: () -> Unit,
@@ -113,7 +116,7 @@ private fun TarjetaRonda(
                     Icon(Icons.Default.Share, "Compartir el PDF de la ronda ${ronda.id}", tint = Marino)
                 }
             }
-            if (ronda.esVideo) {
+            if (conVideo) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = onVerVideo, modifier = Modifier.weight(1f)) {
                         Text("Ver video con cuadros")

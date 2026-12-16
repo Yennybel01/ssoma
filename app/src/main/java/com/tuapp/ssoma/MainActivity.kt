@@ -41,7 +41,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.tuapp.ssoma.database.esVideo
 import com.tuapp.ssoma.detection.DetectionViewModel
 import com.tuapp.ssoma.reporting.ReportManager
 import com.tuapp.ssoma.ui.AjustesScreen
@@ -302,8 +301,8 @@ private fun Avisos(viewModel: DetectionViewModel) {
             title = { Text("Reporte listo") },
             text = {
                 Text(
-                    if (rondas.firstOrNull()?.esVideo == true) {
-                        "El análisis terminó. El PDF y el video con los cuadros quedaron guardados en Reportes."
+                    if (rondas.firstOrNull()?.let { viewModel.tieneVideo(it.id) } == true) {
+                        "La ronda terminó. El PDF y el video con los cuadros quedaron guardados en Reportes."
                     } else {
                         "La ronda terminó. Su PDF quedó guardado en Reportes."
                     }

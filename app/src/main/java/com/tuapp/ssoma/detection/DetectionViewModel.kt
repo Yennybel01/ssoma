@@ -83,6 +83,10 @@ class DetectionViewModel(context: Context) : ViewModel() {
     private val _video = MutableStateFlow<EstadoVideo?>(null)
     val video: StateFlow<EstadoVideo?> = _video.asStateFlow()
 
+    /** La ronda con la cámara se está guardando en un video. */
+    private val _grabando = MutableStateFlow(false)
+    val grabando: StateFlow<Boolean> = _grabando.asStateFlow()
+
     /** Se está iniciando o cerrando una ronda. */
     private val _ocupado = MutableStateFlow(false)
     val ocupado: StateFlow<Boolean> = _ocupado.asStateFlow()
@@ -142,6 +146,13 @@ class DetectionViewModel(context: Context) : ViewModel() {
     private var inicioFps = 0L
     private var cuentaFps = 0
 
+    // Video de la ronda con la cámara. Va aparte de lock para no frenar el resto mientras codifica
+    private val lockGrabacion = Any()
+    private var grabacion: VideoResultado? = null
+    private var rondaGrabada: Int? = null
+    private var inicioGrabacion = 0L
+    private var cuadrosGrabados = 0
+
     // Odometría: solo se usa desde el hilo de la cámara
     private val openCvListo by lazy { OpenCVLoader.initLocal() }
     private val focal by lazy { focalRelativa(appContext) * VisualOdometry.LADO }
@@ -175,6 +186,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
         _ocupado.value = true
         viewModelScope.launch {
             try {
+                withContext(Dispatchers.IO) { VideoResultado.borrarIncompletos(appContext) }
                 reportes.recuperarRondasAbiertas()
             } finally {
                 _ocupado.value = false
@@ -188,14 +200,62 @@ class DetectionViewModel(context: Context) : ViewModel() {
     fun processFrame(bitmap: Bitmap) {
         try {
             val todas = detector.detect(bitmap)
+            var ronda: Int? = null
+            var personas = emptyList<PersonInfo>()
+            var epp = emptyList<Detection>()
             synchronized(lock) {
                 // Un último fotograma de la cámara puede llegar cuando ya empezó un video
-                if (_video.value == null) analizar(bitmap, todas)
+                if (_video.value == null) {
+                    analizar(bitmap, todas)
+                    ronda = _rondaId.value
+                    personas = _persons.value
+                    epp = _epp.value
+                }
             }
+            ronda?.let { grabar(it, bitmap, personas, epp) }
             medirFps()
         } catch (e: OrtException) {
             Log.e(TAG, "Error al ejecutar los modelos", e)
             _mensaje.value = "Error al ejecutar los modelos: ${e.message}"
+        }
+    }
+
+    /** Agrega un fotograma de la cámara, con sus cajas, al video de la ronda. */
+    private fun grabar(ronda: Int, frame: Bitmap, personas: List<PersonInfo>, epp: List<Detection>) {
+        synchronized(lockGrabacion) {
+            // La ronda pudo finalizar mientras se esperaba
+            if (_rondaId.value != ronda) return
+            val ahora = SystemClock.elapsedRealtime()
+            if (rondaGrabada != ronda) {
+                rondaGrabada = ronda
+                inicioGrabacion = ahora
+                cuadrosGrabados = 0
+                // Más chico que el análisis: codificar no debe bajar mucho los FPS
+                val escala = minOf(1f, LADO_GRABACION / maxOf(frame.width, frame.height))
+                grabacion = VideoResultado.crear(
+                    appContext, ronda,
+                    (frame.width * escala).toInt(), (frame.height * escala).toInt(), FPS_GRABACION
+                )
+                _grabando.value = grabacion != null
+                if (grabacion == null) _mensaje.value = "Este celular no pudo grabar la ronda. La inspección continúa."
+            }
+            val video = grabacion ?: return
+            if (cuadrosGrabados++ % 50 == 0 && appContext.filesDir.usableSpace < ESPACIO_MINIMO) {
+                terminarGrabacion()
+                _mensaje.value = "Queda poco espacio: se dejó de grabar, pero la inspección continúa."
+                return
+            }
+            video.agregar(frame, personas, epp, ahora - inicioGrabacion, Fechas.hora(Date()))
+        }
+    }
+
+    /** Cierra el video de la cámara, si hay uno abierto. */
+    private fun terminarGrabacion() {
+        synchronized(lockGrabacion) {
+            val video = grabacion ?: return
+            grabacion = null
+            _grabando.value = false
+            if (!video.cerrar()) _mensaje.value = VIDEO_NO_CREADO
         }
     }
 
@@ -456,7 +516,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
                 recorrerVideo(lector, ronda, salida) { isActive }
                 val guardado = salida?.cerrar() ?: false
                 if (!guardado && _mensaje.value == null) {
-                    _mensaje.value = "No se pudo crear el video con los cuadros. El reporte sí se genera."
+                    _mensaje.value = VIDEO_NO_CREADO
                 }
                 // En el hilo principal, igual que el botón: así no se cierra dos veces
                 withContext(Dispatchers.Main) {
@@ -489,7 +549,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
                         _video.value = EstadoVideo(fotograma, ms, lector.duracionMs)
                         _persons.value to _epp.value
                     }
-                    salida?.agregar(fotograma, personas, epp, ms)
+                    salida?.agregar(fotograma, personas, epp, ms, enVideo(ms))
                 }
                 ms += PASO_VIDEO_MS
             }
@@ -522,6 +582,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
                     abierta to analizado
                 }
                 _fps.value = 0
+                terminarGrabacion()
                 repository.finalizarRonda(
                     id, Fechas.fechaHora(ahora), (video?.posicionMs ?: (ahora.time - inicioRonda)) / 1000f
                 )
@@ -544,6 +605,8 @@ class DetectionViewModel(context: Context) : ViewModel() {
             if (pdf != null) accion(pdf) else _mensaje.value = "No se pudo generar el PDF"
         }
     }
+
+    fun tieneVideo(rondaId: Int): Boolean = VideoResultado.archivo(appContext, rondaId).exists()
 
     /** Entrega a [accion] el video con los cuadros de una ronda, si existe. */
     fun conVideo(rondaId: Int, accion: (File) -> Unit) {
@@ -589,6 +652,8 @@ class DetectionViewModel(context: Context) : ViewModel() {
 
     override fun onCleared() {
         sensores.unregisterListener(escuchaGravedad)
+        // Sin cerrarlo, el video de una ronda abierta quedaría ilegible
+        terminarGrabacion()
     }
 
     fun reporteVisto() {
@@ -604,6 +669,13 @@ class DetectionViewModel(context: Context) : ViewModel() {
 
         /** Cinco fotogramas por segundo: analizarlos todos tardaría mucho más. */
         const val PASO_VIDEO_MS = 200L
+        const val VIDEO_NO_CREADO = "No se pudo crear el video con los cuadros. El reporte sí se genera."
+
+        const val LADO_GRABACION = 960f
+
+        /** Orientativo: cada fotograma lleva su tiempo real. */
+        const val FPS_GRABACION = 5
+        const val ESPACIO_MINIMO = 300L * 1024 * 1024
         const val VIDEO_ILEGIBLE = "No se pudo leer el video. Pruebe con otro archivo MP4."
     }
 }

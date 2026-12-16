@@ -199,7 +199,7 @@ private fun Cabecera(onAjustes: () -> Unit) {
             Image(painterResource(R.drawable.logo), contentDescription = null, Modifier.size(60.dp))
             Spacer(Modifier.width(14.dp))
             Text(
-                "Inspector SSOMA",
+                "SSOMA",
                 color = Color.White,
                 fontSize = 23.sp,
                 fontWeight = FontWeight.Bold,

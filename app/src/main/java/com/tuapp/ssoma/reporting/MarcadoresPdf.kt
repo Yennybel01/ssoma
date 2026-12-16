@@ -45,7 +45,7 @@ object MarcadoresPdf {
                     RectF(izquierda, arriba, izquierda + lado, arriba + lado), Paint()
                 )
                 val base = arriba + lado + 50f
-                pagina.canvas.drawText("Marcador ${marcador.id} - Inspector SSOMA", 297.5f, base, nota)
+                pagina.canvas.drawText("Marcador ${marcador.id} - SSOMA", 297.5f, base, nota)
                 pagina.canvas.drawText(
                     "Imprimir al 100 %, sin ajustar a la página. El cuadrado negro debe medir 15 cm.",
                     297.5f, base + 18f, nota

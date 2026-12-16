@@ -65,6 +65,7 @@ fun RondaScreen(
 ) {
     val rondaId by viewModel.rondaId.collectAsState()
     val fps by viewModel.fps.collectAsState()
+    val grabando by viewModel.grabando.collectAsState()
     val incidencias by viewModel.incidencias.collectAsState()
     val camara = rememberPermisoCamara()
     val ultima = incidencias.lastOrNull()
@@ -112,7 +113,7 @@ fun RondaScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Distintivo {
-                    if (rondaId != null) {
+                    if (grabando) {
                         Box(
                             Modifier
                                 .size(12.dp)
@@ -120,7 +121,13 @@ fun RondaScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                     }
-                    TextoDistintivo(if (rondaId != null) "Ronda $rondaId" else "Iniciando")
+                    TextoDistintivo(
+                        when {
+                            rondaId == null -> "Iniciando"
+                            grabando -> "REC · Ronda $rondaId"
+                            else -> "Ronda $rondaId"
+                        }
+                    )
                 }
                 Distintivo { TextoDistintivo(if (fps > 0) "$fps FPS" else "Cargando") }
             }

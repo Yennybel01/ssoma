@@ -12,7 +12,6 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
 import androidx.compose.ui.graphics.toArgb
-import com.tuapp.ssoma.Fechas
 import com.tuapp.ssoma.detection.Detection
 import com.tuapp.ssoma.detection.PersonInfo
 import com.tuapp.ssoma.ui.etiquetaEpp
@@ -25,7 +24,7 @@ import java.nio.ByteBuffer
  * Escribe un MP4 (H.264, sin audio) con los fotogramas analizados y las cajas dibujadas.
  * Un fallo aquí no detiene el análisis: [cerrar] devuelve false y no queda ningún archivo.
  *
- * No es segura entre hilos: usarla desde el hilo que recorre el video.
+ * No es segura entre hilos: quien la usa debe evitar llamadas simultáneas.
  */
 class VideoResultado private constructor(
     private val destino: File,
@@ -40,7 +39,7 @@ class VideoResultado private constructor(
     private val pixeles = IntArray(ancho * alto)
     private val info = MediaCodec.BufferInfo()
     private var pista = -1
-    private var ultimoUs = 0L
+    private var ultimoUs = -1L
     private var falla = false
 
     // Grosor y letra proporcionales, para que se lean igual en cualquier resolución
@@ -57,12 +56,20 @@ class VideoResultado private constructor(
         isFakeBoldText = true
     }
 
-    fun agregar(fotograma: Bitmap, personas: List<PersonInfo>, epp: List<Detection>, ms: Long) {
+    /** [ms]: momento dentro del video. [hora]: texto que se muestra en la esquina. */
+    fun agregar(
+        fotograma: Bitmap,
+        personas: List<PersonInfo>,
+        epp: List<Detection>,
+        ms: Long,
+        hora: String
+    ) {
         if (falla) return
         try {
-            dibujar(fotograma, personas, epp, ms)
+            dibujar(fotograma, personas, epp, hora)
             lienzo.getPixels(pixeles, 0, ancho, 0, 0, ancho, alto)
-            ultimoUs = ms * 1000
+            // El MP4 exige tiempos siempre crecientes
+            ultimoUs = maxOf(ms * 1000, ultimoUs + 1000)
             enviar(ultimoUs)
             vaciar(hastaElFinal = false)
         } catch (e: RuntimeException) {
@@ -76,7 +83,7 @@ class VideoResultado private constructor(
         if (!falla) {
             try {
                 codec.queueInputBuffer(
-                    esperarEntrada(), 0, 0, ultimoUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                    esperarEntrada(), 0, 0, ultimoUs + 1000, MediaCodec.BUFFER_FLAG_END_OF_STREAM
                 )
                 vaciar(hastaElFinal = true)
                 muxer.stop()
@@ -95,7 +102,7 @@ class VideoResultado private constructor(
         return !falla
     }
 
-    private fun dibujar(fotograma: Bitmap, personas: List<PersonInfo>, epp: List<Detection>, ms: Long) {
+    private fun dibujar(fotograma: Bitmap, personas: List<PersonInfo>, epp: List<Detection>, hora: String) {
         canvas.drawBitmap(fotograma, null, RectF(0f, 0f, ancho.toFloat(), alto.toFloat()), suave)
         val ex = ancho.toFloat() / fotograma.width
         val ey = alto.toFloat() / fotograma.height
@@ -114,7 +121,7 @@ class VideoResultado private constructor(
             canvas.drawRect(b.left * ex, b.top * ey, b.right * ex, b.bottom * ey, borde)
             rotulo(texto, b.left * ex, b.top * ey - ALTO_ROTULO * unidad, color.toArgb())
         }
-        rotulo(Fechas.duracion((ms / 1000).toInt()), unidad, unidad, Color.rgb(20, 33, 61))
+        rotulo(hora, unidad, unidad, Color.rgb(20, 33, 61))
     }
 
     /** Texto con fondo, sin salirse de la imagen. */
@@ -182,12 +189,15 @@ class VideoResultado private constructor(
         fun archivo(context: Context, ronda: Int) =
             File(context.filesDir, "videos/video_ronda_$ronda.mp4")
 
+        /** Restos de videos que se cortaron al cerrarse la app. Llamar antes de crear otro. */
+        fun borrarIncompletos(context: Context) {
+            File(context.filesDir, "videos").listFiles { f -> f.extension == "tmp" }?.forEach { it.delete() }
+        }
+
         /** Prepara el video de [ronda]; null si el celular no puede codificarlo. */
         fun crear(context: Context, ronda: Int, anchoVideo: Int, altoVideo: Int, fps: Int): VideoResultado? {
             val destino = archivo(context, ronda)
             destino.parentFile?.mkdirs()
-            // Restos de un análisis que se cortó al cerrarse la app
-            destino.parentFile?.listFiles { f -> f.extension == "tmp" }?.forEach { it.delete() }
             val temporal = File(destino.path + ".tmp")
 
             // Algunos codificadores solo aceptan múltiplos de 16

@@ -1,4 +1,4 @@
-# Inspector SSOMA
+# SSOMA
 
 App Android que detecta con la cámara si los trabajadores usan casco y chaleco, registra las
 infracciones por ronda y genera un reporte PDF.
@@ -17,8 +17,12 @@ infracciones por ronda y genera un reporte PDF.
 mismos modelos y reglas que la cámara, y al terminar se genera su PDF. Cada infracción indica el
 minuto del video en que ocurrió. **Terminar ahora** cierra el análisis con lo revisado hasta ese momento.
 
-También se crea un MP4 con los cuadros, nombres y minuto dibujados. Se abre o se comparte desde
-**Reportes > Ver video con cuadros**. Tiene 5 fotogramas por segundo y no lleva audio.
+### Video con resultados
+
+Las rondas con la cámara y los videos analizados se guardan como MP4 con los cuadros, nombres y hora
+dibujados. Se abre o se comparte desde **Reportes > Ver video con cuadros**. Solo incluye los fotogramas
+que se analizan y no lleva audio. Con la cámara se deja de grabar si quedan menos de 300 MB libres, y
+el video se pierde si el sistema cierra la app antes de finalizar la ronda.
 
 ### Marcadores ArUco (opcional, mejora el mapa)
 
