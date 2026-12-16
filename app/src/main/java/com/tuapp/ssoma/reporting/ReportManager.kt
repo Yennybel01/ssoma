@@ -84,25 +84,29 @@ class ReportManager(context: Context) {
         private fun uri(context: Context, archivo: File) =
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", archivo)
 
+        private fun tipo(archivo: File) =
+            if (archivo.extension == "mp4") "video/mp4" else "application/pdf"
+
+        /** Abre un PDF o un video con otra app. */
         fun abrir(context: Context, archivo: File) {
             val intent = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri(context, archivo), "application/pdf")
+                .setDataAndType(uri(context, archivo), tipo(archivo))
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             try {
                 context.startActivity(intent)
             } catch (e: ActivityNotFoundException) {
-                Toast.makeText(context, "No hay una app para ver PDF", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "No hay una app para abrir este archivo", Toast.LENGTH_LONG).show()
             }
         }
 
         fun compartir(context: Context, archivo: File) {
             val uri = uri(context, archivo)
             val intent = Intent(Intent.ACTION_SEND)
-                .setType("application/pdf")
+                .setType(tipo(archivo))
                 .putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             intent.clipData = ClipData.newRawUri("", uri)
-            context.startActivity(Intent.createChooser(intent, "Compartir reporte"))
+            context.startActivity(Intent.createChooser(intent, "Compartir"))
         }
     }
 }

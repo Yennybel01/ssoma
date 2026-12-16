@@ -44,9 +44,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tuapp.ssoma.R
 import com.tuapp.ssoma.camera.CameraPreview
+import com.tuapp.ssoma.detection.Detection
 import com.tuapp.ssoma.detection.DetectionViewModel
 import com.tuapp.ssoma.detection.PersonInfo
 import com.tuapp.ssoma.ui.theme.Marino
+import com.tuapp.ssoma.ui.theme.Naranja
 import com.tuapp.ssoma.ui.theme.Rojo
 import com.tuapp.ssoma.ui.theme.RojoClaro
 import com.tuapp.ssoma.ui.theme.Tinta
@@ -201,6 +203,7 @@ internal fun AvisoInfraccion(titulo: String, persona: String) {
 @Composable
 internal fun CajasPersonas(viewModel: DetectionViewModel) {
     val personas by viewModel.persons.collectAsState()
+    val epp by viewModel.epp.collectAsState()
     val frameSize by viewModel.frameSize.collectAsState()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -212,6 +215,16 @@ internal fun CajasPersonas(viewModel: DetectionViewModel) {
         val offX = (ancho - frameW * escala) / 2f
         val offY = (alto - frameH * escala) / 2f
 
+        for (objeto in epp) {
+            val b = objeto.boundingBox
+            CajaEpp(
+                objeto,
+                x = b.left * escala + offX,
+                y = b.top * escala + offY,
+                ancho = b.width * escala,
+                alto = b.height * escala
+            )
+        }
         for (persona in personas) {
             val b = persona.boundingBox
             CajaPersona(
@@ -225,8 +238,47 @@ internal fun CajasPersonas(viewModel: DetectionViewModel) {
     }
 }
 
+/**
+ * Texto y color de un casco o chaleco. Lo que falta va en naranja y no en rojo, porque una sola
+ * imagen todavía no es una infracción.
+ */
+internal fun etiquetaEpp(objeto: Detection): Pair<String, Color> {
+    val (nombre, color) = when (objeto.label) {
+        "helmet" -> "Casco" to Verde
+        "no_helmet" -> "Sin casco" to Naranja
+        "vest" -> "Chaleco" to Verde
+        "no_vest" -> "Sin chaleco" to Naranja
+        else -> objeto.label to Marino
+    }
+    return "$nombre ${(objeto.confidence * 100).toInt()}%" to color
+}
+
 @Composable
-private fun CajaPersona(persona: PersonInfo, x: Float, y: Float, ancho: Float, alto: Float) {
+private fun CajaEpp(objeto: Detection, x: Float, y: Float, ancho: Float, alto: Float) {
+    val (texto, color) = etiquetaEpp(objeto)
+    val densidad = LocalDensity.current
+    Box(
+        Modifier
+            .offset { IntOffset(x.toInt(), y.toInt()) }
+            .size(with(densidad) { ancho.toDp() }, with(densidad) { alto.toDp() })
+            .border(2.dp, color)
+    )
+    // Debajo de la caja, para no tapar el nombre de la persona
+    Text(
+        text = texto,
+        color = Color.White,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        modifier = Modifier
+            .offset { IntOffset(x.toInt(), (y + alto).toInt()) }
+            .background(color, RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    )
+}
+
+/** Texto y color de una persona, iguales en la pantalla y en el video con resultados. */
+internal fun etiquetaPersona(persona: PersonInfo): Pair<String, Color> {
     val (estado, color) = when {
         persona.infractions.size > 1 -> "SIN CASCO NI CHALECO" to Rojo
         persona.infractions.isNotEmpty() -> persona.infractions.first().uppercase() to Rojo
@@ -234,6 +286,12 @@ private fun CajaPersona(persona: PersonInfo, x: Float, y: Float, ancho: Float, a
         else -> "Verificando" to Marino
     }
     val quien = persona.nombre ?: persona.personaId?.let { "ID %02d".format(it) }
+    return listOfNotNull(quien, estado).joinToString(" · ") to color
+}
+
+@Composable
+private fun CajaPersona(persona: PersonInfo, x: Float, y: Float, ancho: Float, alto: Float) {
+    val (texto, color) = etiquetaPersona(persona)
     val densidad = LocalDensity.current
     val altoEtiqueta = with(densidad) { 28.dp.toPx() }
 
@@ -245,7 +303,7 @@ private fun CajaPersona(persona: PersonInfo, x: Float, y: Float, ancho: Float, a
     )
     // Encima de la caja o, si no hay espacio, dentro
     Text(
-        text = listOfNotNull(quien, estado).joinToString(" · "),
+        text = texto,
         color = Color.White,
         fontSize = 14.sp,
         fontWeight = FontWeight.Bold,

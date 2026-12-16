@@ -37,6 +37,7 @@ import com.tuapp.ssoma.recognition.ReIdExtractor
 import com.tuapp.ssoma.recognition.recortar
 import com.tuapp.ssoma.reporting.MarcadoresPdf
 import com.tuapp.ssoma.reporting.ReportManager
+import com.tuapp.ssoma.reporting.VideoResultado
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -69,6 +70,10 @@ class DetectionViewModel(context: Context) : ViewModel() {
 
     private val _persons = MutableStateFlow<List<PersonInfo>>(emptyList())
     val persons: StateFlow<List<PersonInfo>> = _persons.asStateFlow()
+
+    /** Cascos y chalecos (puestos o faltantes) detectados en el último fotograma. */
+    private val _epp = MutableStateFlow<List<Detection>>(emptyList())
+    val epp: StateFlow<List<Detection>> = _epp.asStateFlow()
 
     /** Ronda en curso; null si no hay ninguna. */
     private val _rondaId = MutableStateFlow<Int?>(null)
@@ -282,6 +287,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
 
         _frameSize.value = bitmap.width to bitmap.height
         _persons.value = evaluadas
+        _epp.value = epp
 
         // Sin ronda activa solo se muestra la detección; no se registra nada
         if (ronda != null) nuevas.forEach { registrarInfraccion(it, bitmap, ronda, videoMs) }
@@ -409,6 +415,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
             identidades.reset()
             evaluador.reset()
             _persons.value = emptyList()
+            _epp.value = emptyList()
             _recorrido.value = EstadoRecorrido()
             guardadoRecorrido = 0L
             inicioRonda = ahora.time
@@ -431,7 +438,7 @@ class DetectionViewModel(context: Context) : ViewModel() {
                 return@launch
             }
             try {
-                val ronda = try {
+                val (ronda, primero) = try {
                     val primero = lector.fotograma(0)
                     if (primero == null) {
                         _mensaje.value = VIDEO_ILEGIBLE
@@ -439,11 +446,18 @@ class DetectionViewModel(context: Context) : ViewModel() {
                     }
                     abrirRonda(
                         "$FUENTE_VIDEO: ${lector.nombre}", EstadoVideo(primero, 0, lector.duracionMs)
-                    )
+                    ) to primero
                 } finally {
                     _ocupado.value = false
                 }
-                recorrerVideo(lector, ronda) { isActive }
+                val salida = VideoResultado.crear(
+                    appContext, ronda, primero.width, primero.height, (1000 / PASO_VIDEO_MS).toInt()
+                )
+                recorrerVideo(lector, ronda, salida) { isActive }
+                val guardado = salida?.cerrar() ?: false
+                if (!guardado && _mensaje.value == null) {
+                    _mensaje.value = "No se pudo crear el video con los cuadros. El reporte sí se genera."
+                }
                 // En el hilo principal, igual que el botón: así no se cierra dos veces
                 withContext(Dispatchers.Main) {
                     if (_rondaId.value == ronda) finalizarRonda()
@@ -455,7 +469,12 @@ class DetectionViewModel(context: Context) : ViewModel() {
     }
 
     /** Termina al final del video, si se cierra la ronda o si falla un modelo. */
-    private fun recorrerVideo(lector: VideoReader, ronda: Int, activo: () -> Boolean) {
+    private fun recorrerVideo(
+        lector: VideoReader,
+        ronda: Int,
+        salida: VideoResultado?,
+        activo: () -> Boolean
+    ) {
         try {
             var ms = 0L
             while (ms < lector.duracionMs) {
@@ -463,12 +482,14 @@ class DetectionViewModel(context: Context) : ViewModel() {
                 val fotograma = lector.fotograma(ms)
                 if (fotograma != null) {
                     val todas = detector.detect(fotograma)
-                    synchronized(lock) {
+                    val (personas, epp) = synchronized(lock) {
                         // La ronda pudo cerrarse mientras se ejecutaba el detector
                         if (_rondaId.value != ronda) return
                         analizar(fotograma, todas, ms)
                         _video.value = EstadoVideo(fotograma, ms, lector.duracionMs)
+                        _persons.value to _epp.value
                     }
+                    salida?.agregar(fotograma, personas, epp, ms)
                 }
                 ms += PASO_VIDEO_MS
             }
@@ -522,6 +543,12 @@ class DetectionViewModel(context: Context) : ViewModel() {
             val pdf = reportes.obtener(rondaId)
             if (pdf != null) accion(pdf) else _mensaje.value = "No se pudo generar el PDF"
         }
+    }
+
+    /** Entrega a [accion] el video con los cuadros de una ronda, si existe. */
+    fun conVideo(rondaId: Int, accion: (File) -> Unit) {
+        val video = VideoResultado.archivo(appContext, rondaId)
+        if (video.exists()) accion(video) else _mensaje.value = "Esta ronda no tiene video con resultados"
     }
 
     fun guardarDatos(supervisor: String, lugar: String) = preferencias.guardar(supervisor, lugar)

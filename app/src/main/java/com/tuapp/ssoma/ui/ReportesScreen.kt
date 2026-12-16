@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -59,7 +60,13 @@ fun ReportesScreen(viewModel: DetectionViewModel, onMapa: (Int) -> Unit) {
                         onCompartir = {
                             viewModel.conReporte(ronda.id) { ReportManager.compartir(context, it) }
                         },
-                        onMapa = { onMapa(ronda.id) }
+                        onMapa = { onMapa(ronda.id) },
+                        onVerVideo = {
+                            viewModel.conVideo(ronda.id) { ReportManager.abrir(context, it) }
+                        },
+                        onCompartirVideo = {
+                            viewModel.conVideo(ronda.id) { ReportManager.compartir(context, it) }
+                        }
                     )
                 }
             }
@@ -72,7 +79,9 @@ private fun TarjetaRonda(
     ronda: RondaEntity,
     onAbrir: () -> Unit,
     onCompartir: () -> Unit,
-    onMapa: () -> Unit
+    onMapa: () -> Unit,
+    onVerVideo: () -> Unit,
+    onCompartirVideo: () -> Unit
 ) {
     Tarjeta(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -102,6 +111,16 @@ private fun TarjetaRonda(
                 }
                 IconButton(onClick = onCompartir) {
                     Icon(Icons.Default.Share, "Compartir el PDF de la ronda ${ronda.id}", tint = Marino)
+                }
+            }
+            if (ronda.esVideo) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = onVerVideo, modifier = Modifier.weight(1f)) {
+                        Text("Ver video con cuadros")
+                    }
+                    IconButton(onClick = onCompartirVideo) {
+                        Icon(Icons.Default.Share, "Compartir el video de la ronda ${ronda.id}", tint = Marino)
+                    }
                 }
             }
         }

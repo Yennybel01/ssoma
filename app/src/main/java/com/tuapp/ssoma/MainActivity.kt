@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.tuapp.ssoma.database.esVideo
 import com.tuapp.ssoma.detection.DetectionViewModel
 import com.tuapp.ssoma.reporting.ReportManager
 import com.tuapp.ssoma.ui.AjustesScreen
@@ -292,13 +293,22 @@ private fun IconoSeccion(seccion: Seccion) {
 private fun Avisos(viewModel: DetectionViewModel) {
     val reporteListo by viewModel.reporteListo.collectAsState()
     val mensaje by viewModel.mensaje.collectAsState()
+    val rondas by viewModel.rondas.collectAsState()
     val context = LocalContext.current
 
     reporteListo?.let { pdf ->
         AlertDialog(
             onDismissRequest = { viewModel.reporteVisto() },
             title = { Text("Reporte listo") },
-            text = { Text("La ronda terminó. Su PDF quedó guardado en Reportes.") },
+            text = {
+                Text(
+                    if (rondas.firstOrNull()?.esVideo == true) {
+                        "El análisis terminó. El PDF y el video con los cuadros quedaron guardados en Reportes."
+                    } else {
+                        "La ronda terminó. Su PDF quedó guardado en Reportes."
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.reporteVisto()

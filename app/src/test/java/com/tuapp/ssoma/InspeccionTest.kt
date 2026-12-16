@@ -12,9 +12,12 @@ import com.tuapp.ssoma.recognition.EventoIdentidad
 import com.tuapp.ssoma.recognition.ExtractorIdentidad
 import com.tuapp.ssoma.recognition.IdentityManager
 import com.tuapp.ssoma.recognition.TrabajadorConocido
+import com.tuapp.ssoma.reporting.Plano
+import com.tuapp.ssoma.reporting.copiarYuv
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
 
 class InspeccionTest {
 
@@ -28,6 +31,21 @@ class InspeccionTest {
     ) : ExtractorIdentidad {
         override fun cuerpo(persona: PersonInfo) = cuerpos[persona.trackId]
         override fun rostro(persona: PersonInfo) = caras[persona.trackId]
+    }
+
+    // ---------- Video con resultados ----------
+
+    @Test
+    fun `los colores se convierten a YUV respetando el relleno de cada fila`() {
+        // Blanco a la izquierda y rojo a la derecha; U y V intercalados, como en muchos celulares
+        val pixeles = IntArray(8) { if (it % 4 < 2) 0xFFFFFFFF.toInt() else 0xFFFF0000.toInt() }
+        val y = ByteBuffer.allocate(12)
+        val uv = ByteBuffer.allocate(6)
+        val v = uv.duplicate().apply { position(1) }.slice()
+        copiarYuv(pixeles, 4, 2, Plano(y, 6, 1), Plano(uv, 6, 2), Plano(v, 6, 2))
+        fun ByteBuffer.valores() = array().map { it.toInt() and 0xFF }
+        assertEquals(listOf(235, 235, 82, 82, 0, 0, 235, 235, 82, 82, 0, 0), y.valores())
+        assertEquals(listOf(128, 128, 90, 240, 0, 0), uv.valores())
     }
 
     // ---------- Recorrido ----------

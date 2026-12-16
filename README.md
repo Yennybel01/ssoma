@@ -17,6 +17,9 @@ infracciones por ronda y genera un reporte PDF.
 mismos modelos y reglas que la cámara, y al terminar se genera su PDF. Cada infracción indica el
 minuto del video en que ocurrió. **Terminar ahora** cierra el análisis con lo revisado hasta ese momento.
 
+También se crea un MP4 con los cuadros, nombres y minuto dibujados. Se abre o se comparte desde
+**Reportes > Ver video con cuadros**. Tiene 5 fotogramas por segundo y no lleva audio.
+
 ### Marcadores ArUco (opcional, mejora el mapa)
 
 En **Perfil > Marcadores de ubicación** (o el engranaje de Inicio) se nombra cada lugar y se crean las
@@ -60,7 +63,7 @@ Los umbrales están en los constructores de `IdentityManager` y `ComplianceEvalu
 
 ## Datos personales
 
-Se guardan descriptores faciales (no la foto del registro) y recortes de las infracciones, solo en
+Se guardan descriptores faciales (no la foto del registro) recortes de las infracciones y los videos con resultados, solo en
 el dispositivo y excluidos de las copias de seguridad. Al eliminar un trabajador se borra su rostro.
 
 ## Origen de los modelos

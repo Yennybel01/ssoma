@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -194,7 +196,7 @@ private fun Cabecera(onAjustes: () -> Unit) {
                 .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 56.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconoRecurso(R.drawable.ic_casco, null, Color.White, Modifier.size(52.dp))
+            Image(painterResource(R.drawable.logo), contentDescription = null, Modifier.size(60.dp))
             Spacer(Modifier.width(14.dp))
             Text(
                 "Inspector SSOMA",
